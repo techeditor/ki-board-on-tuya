@@ -56,6 +56,7 @@ typedef struct {
     /* Device */
     char fw[AK_DEVINFO_FW_MAX];
     bool pid;
+    uint8_t pid_source; /* ak_pid_src_t of the PID in effect (frame only; no page row) */
     bool uuid;
     bool authkey;
 } ak_devinfo_t;

@@ -66,6 +66,16 @@ uint16_t ak_text_vtop(uint16_t by, uint16_t bh);
 /** @brief Byte length of the longest whole-character prefix of s at most max_px wide. */
 size_t ak_text_clip(const char *s, uint16_t max_px);
 
+/**
+ * @brief s cut to max_px at a character boundary, into buf (cap bytes).
+ *
+ * Returns s itself when it fits (and buf is untouched), else buf. With
+ * `ellipsis` the cut text ends in "..." (the dots count toward max_px, and a
+ * trailing run of dots in the cut text is dropped first so "......" never
+ * shows). Never splits a UTF-8 sequence. cap < 5 returns s unchanged.
+ */
+const char *ak_text_fit(const char *s, uint16_t max_px, bool ellipsis, char *buf, size_t cap);
+
 /** @brief Pixel width of s[0..n) under the rule above. */
 uint16_t ak_text_width_n(const char *s, size_t n);
 uint16_t ak_text_width(const char *s);
@@ -85,5 +95,13 @@ uint16_t ak_text_wrap_count(const char *s, uint16_t max_px);
 
 /** @brief Cut a NUL-terminated buffer back to the last whole UTF-8 character. */
 void ak_text_utf8_trim(char *s);
+
+/**
+ * @brief True when an agent text only repeats the chat's previous entry.
+ *
+ * Only an adjacent agent entry counts: the same words after the user's own
+ * message are a new reply. Empty text never repeats (the caller drops it).
+ */
+bool ak_text_repeats_last(const char *last, bool last_from_agent, const char *text);
 
 #endif /* AK_TEXT_H */

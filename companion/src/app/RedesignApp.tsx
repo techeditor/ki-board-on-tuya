@@ -214,7 +214,7 @@ function Shell({
               {view === "scenes" && <ScenesPanel sc={sc} />}
               {view === "control" && <ControlView m={m} mechanism={mechanism} setMechanism={setMechanism} />}
               {view === "deviceSettings" && <DeviceSettingsView m={m} />}
-              {view === "advancedSettings" && <AdvancedSettingsView m={m} />}
+              {view === "advancedSettings" && <AdvancedSettingsView m={m} onOpenConnection={() => setView("connection")} />}
               {view === "logs" && <LogsView m={m} />}
             </div>
           </div>

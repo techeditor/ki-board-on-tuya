@@ -4,9 +4,11 @@
  * A/B/C keys bind to stable chats without a window-focus binding step. */
 import type { ReactNode } from "react";
 
+import { MacAccessibilityRow } from "../../ui/MacAccessibilityRow";
 import { Card, StateBadge } from "../../ui/primitives";
 import { SLOT_DEFAULT_NAMES, isIdentityFailure, sessionDisplayName, type KcStatus } from "../companionTypes";
 import type { Model } from "../useCompanion";
+import { shortcut } from "../platform";
 
 export type Mechanism = "api" | "legacy";
 
@@ -26,6 +28,7 @@ export function ControlView({
 
   return (
     <div className="kc-stack">
+      <MacAccessibilityRow t={t} />
       <div className="kc-keymap-head" style={{ marginBottom: 0, alignSelf: "flex-start" }}>
         <button type="button" className={`kc-seg ${mechanism === "api" ? "on" : ""}`} onClick={() => setMechanism("api")}>
           {t("control.mech.api")}
@@ -224,7 +227,7 @@ export function ControlView({
                 >
                   <option value={0}>{t("control.legacy.noJump")}</option>
                   {[1, 2, 3, 4, 5, 6, 7, 8, 9].map((num) => (
-                    <option key={num} value={num}>Alt+{num}</option>
+                    <option key={num} value={num}>{shortcut("jump", num)}</option>
                   ))}
                 </select>
               </div>
@@ -355,7 +358,7 @@ function SessionRow({ m, s }: { m: Model; s: KcStatus }) {
           <span>{t("control.keys.draft", { name: SLOT_DEFAULT_NAMES[draft.slot - 1] })}</span>
           <select value={draft.number} disabled={m.bindBusy} onChange={(e) => m.setQuickBindDraft({ ...draft, number: Number(e.target.value) })}>
             {[0, 1, 2, 3, 4, 5, 6, 7, 8, 9].map((n) => (
-              <option key={n} value={n}>{n === 0 ? t("control.legacy.noJump") : `Alt+${n}`}</option>
+              <option key={n} value={n}>{n === 0 ? t("control.legacy.noJump") : shortcut("jump", n)}</option>
             ))}
           </select>
           <button type="button" className="kc-btn" disabled={m.bindBusy} onClick={() => m.runBind(m.confirmQuickBind)}>{t("common.save")}</button>

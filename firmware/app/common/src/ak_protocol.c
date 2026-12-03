@@ -6,6 +6,7 @@
 #include "ak_protocol.h"
 
 #include "ak_led_policy.h"
+#include "ak_pid.h"
 #include "ak_voice_mode.h"
 
 #include <limits.h>
@@ -479,6 +480,10 @@ int ak_proto_device_settings(char *buf, size_t size, uint32_t seq, const ak_prot
     writer_json_string(&writer, s->license_present ? "present" : "missing");
     writer_raw(&writer, ",\"pid\":");
     writer_json_string(&writer, s->pid != NULL ? s->pid : "missing");
+    if (s->pid_source != NULL) {
+        writer_raw(&writer, ",\"pid_source\":");
+        writer_json_string(&writer, s->pid_source);
+    }
     writer_raw(&writer, ",\"ble_paired\":");
     writer_raw(&writer, s->ble_paired ? "true" : "false");
     writer_raw(&writer, "}}\n");
@@ -525,6 +530,8 @@ int ak_proto_device_info(char *buf, size_t size, uint32_t seq, const ak_devinfo_
     writer_json_string(&writer, d->ble_name);
     writer_raw(&writer, d->ble_paired ? ",\"ble_paired\":true" : ",\"ble_paired\":false");
     writer_raw(&writer, d->pid ? ",\"pid\":true" : ",\"pid\":false");
+    writer_raw(&writer, ",\"pid_source\":");
+    writer_json_string(&writer, ak_pid_src_str((ak_pid_src_t)d->pid_source));
     writer_raw(&writer, d->uuid ? ",\"uuid\":true" : ",\"uuid\":false");
     writer_raw(&writer, d->authkey ? ",\"authkey\":true" : ",\"authkey\":false");
     writer_raw(&writer, d->uuid && d->authkey ? ",\"license\":true" : ",\"license\":false");

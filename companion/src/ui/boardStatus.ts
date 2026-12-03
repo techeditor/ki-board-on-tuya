@@ -54,6 +54,7 @@ export interface KeyboardSettings {
   animation?: boolean; // FR-14 chat ghost animation (absent on older firmware)
   license?: string; // "present" / "missing"
   pid?: string; // "present" / "pending" / "missing": status only, never the PID
+  pid_source?: string; // "kv" / "compile_time" / "none"; absent from older firmware
   ble_paired?: boolean; // the keyboard's copy of the pairing key
 }
 
@@ -97,6 +98,7 @@ export interface DeviceInfoFrame {
   ble_name: string;
   ble_paired: boolean | null;
   pid: boolean | null;
+  pid_source?: string | null; // "kv" / "compile_time" / "none"; absent from older firmware
   uuid: boolean | null;
   authkey: boolean | null;
   license: boolean | null;

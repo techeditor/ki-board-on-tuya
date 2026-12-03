@@ -42,7 +42,7 @@ The keyboard has 6 keys (K1–K6), 1 knob and 1 screen. Each key has a light und
 | Part | Default job |
 |---|---|
 | K1 / K2 / K3 | Single click: select chat A / B / C, effective on release. Long press for about 0.5 s: switch to Kiro Crew 1 / 2 / 3 (this computer or a remote one). Neither touches the text in the input bar |
-| K4 | With text in the input bar: single click deletes the last character, long press clears it. With a request you dismissed (ESC): single click brings it back |
+| K4 | With text in the input bar: single click deletes the character before the cursor, long press clears it. With a request you dismissed (ESC): single click brings it back |
 | K5 | Voice key: hold to talk, release to finish |
 | K6 | Single click: send the text in the input bar (only when the bar has text or the computer has been filled in). Double click: toggle between Auto and the model you last picked by hand. Long press: open the model / permission-mode menu |
 | Knob | Turn: scroll in the Kiro Crew window on your computer. Click: Enter on the computer. Long press: open Settings |
@@ -170,7 +170,7 @@ Notes:
 - One window pairs one computer, and the window closes after 3 failed attempts. To try again, open it again on the keyboard.
 - A new pairing replaces the old one. A computer paired earlier has to pair again.
 - If the window is not open when you click "Pair over Bluetooth", the keyboard does not react and the Companion tells you to open Settings > BLE pairing first.
-- You can also pair over USB: open the "Pairing mode" window on the keyboard first (see 6.3), then click "Pair" under "Bluetooth pairing" in the Companion's "Advanced settings".
+- You can also pair over USB: open the "Pairing mode" window on the keyboard first (see 6.3), then click "Pair" under "Bluetooth pairing (USB)" in the Companion's "Advanced settings". The two are different entries: "Pair over Bluetooth" is on the "Connection" page and needs no USB. The "Bluetooth pairing (USB)" card in "Advanced settings" needs USB and the "Pairing mode" window, and it points you to the "Connection" page when it is greyed out.
 
 Auto-connect tries USB first, then the paired Bluetooth keyboard. After a drop it retries at 2, 4, 8 and 16 s, then every 30 s. If you click "Disconnect" yourself, it stops retrying until you click "Connect" or restart the Companion.
 
@@ -200,8 +200,10 @@ To use the Tuya cloud, write them over USB first (USB only, never Bluetooth). Th
 Notes:
 
 - If the keyboard already holds a Tuya UUID/AuthKey, writing a new one is rejected with "Tuya UUID/AuthKey set: allow overwrite". To replace it, with the window open go to Settings > Device info and press K6 to allow one overwrite (valid for 60 s).
-- The PID can be written once and cannot be changed on the keyboard. To use another PID, first clear it with "Settings > Reset system" (see section 4), then write the new one.
-- **"Reset system" clears the Tuya PID, UUID and AuthKey together.** The Tuya cloud is off again afterwards, and you must write them again as above. "Unbind device" and the K1+K6 recovery combination do not clear them.
+- The PID can be written once and cannot be changed on the keyboard. To use another PID, first clear the PID written on the device with "Settings > Reset system" (see section 4), then write the new one.
+- **"Reset system" clears the Tuya PID, UUID and AuthKey written on the device, together.** The Tuya cloud is off again afterwards, and you must write them again as above. "Unbind device" and the K1+K6 recovery combination do not clear them.
+- If the PID is compiled into the firmware (for example you set CONFIG_TUYA_PRODUCT_ID in your own build), "Reset system" does not clear it, and the PID still shows as set afterwards. The public firmware has an empty PID, so you must write it again after a reset. The PID in effect is the one written on the device, otherwise the compiled-in one, otherwise none. The PID row on the Companion's Advanced settings page now shows the PID source: "Written to the device (Reset system clears it)", "Built into the firmware (Reset system does not clear it)" or "Not set" (nothing is shown when older firmware does not report it).
+- After a write, the Companion shows the result as text, for example "Written. Restart the keyboard to apply it." "Read UUID/AuthKey info" is answered only by debug firmware; release firmware does not reply. If it shows the firmware placeholder, the source line says the written UUID/AuthKey cannot be read yet: restart the keyboard and read again.
 
 ### 2.6 Get online and bind to Tuya
 
@@ -266,9 +268,9 @@ The text is never sent by itself. You must press K6.
 
 **The input bar**
 
-- It sits at the bottom of the screen, above the status bar. It has 2 lines by default and 3 for longer text. Beyond that, scroll with the knob (a thin scroll bar shows on the right). It fits at 12, 14 and 16 px.
-- You edit only at the end, there is no cursor. Hold K5 and speak again to add more text at the end (a space is added between two English words or digits).
-- **K4 single click** deletes the last character, **K4 long press** clears the bar, and the bar closes when it is empty. **K6 single click** sends. There is no separate "cancel" key: to drop the text, long-press K4.
+- It sits at the bottom of the screen, above the status bar. It has 2 lines by default and 3 for longer text. Beyond that, the view follows the cursor (a thin scroll bar shows on the right). It fits at 12, 14 and 16 px.
+- A thin vertical cursor sits in the text. **Turn the knob** to move it one character left or right (a Chinese character and a Latin letter each count as one). It stops at the start and the end, and nothing is sent to the computer. Hold K5 and speak again: the new text is inserted at the cursor and the cursor moves behind it (a space is added when an English word or digit meets another on either side). A new input starts empty with the cursor at the end. The knob press and long press keep their meaning (long press opens Settings).
+- **K4 single click** deletes the character before the cursor, **K4 long press** clears the bar, and the bar closes when it is empty. **K6 single click** sends. There is no separate "cancel" key: to drop the text, long-press K4.
 - K1–K3 keep their meaning: a single click switches to that chat and leaves the text alone. If you notice you picked the wrong chat after recording, pick another and press K6. Switching Kiro Crew with a K1–K3 long press keeps the text too.
 - There is no timeout. The text stays until you send or clear it. The limit is about 126 Chinese characters or 380 English characters. Extra text is not kept, and the status bar says "Input full: extra words dropped".
 - If sending fails (Kiro Crew is closed or signed out, or this key has no chat bound), the text stays in the bar, the status bar shows the reason in red, and you can press K6 again ("Not sent: K6 to retry"). When the keyboard is not connected to the Companion, nothing is sent either and the text is kept ("Companion not connected; text kept").
@@ -357,7 +359,7 @@ What turning the knob does on each screen:
 | Screen | Knob turn |
 |---|---|
 | The "Chat" mode conversation page | Scrolls the conversation. While you look at the newest line, a longer reply follows along. After you scroll up, new content does not move the view and "New below" shows at the right of the title bar until you turn back to the bottom. A new round starts at the newest line |
-| Home, with text in the input bar | Scrolls the input bar when the text is taller than the bar, and stops at the end. If it fits, it does what the next row says |
+| Home, with text in the input bar | Moves the cursor in the input bar, stopping at both ends, and sends nothing to the computer. When the text is taller than the bar the view follows the cursor |
 | Voice-answer confirm | Scrolls the text from the first line when it is taller than one screen. Does nothing if it fits |
 | Home (ASR mode) | Scrolls on the computer. The history on the screen shows only the latest few lines |
 | Menus | Moves the highlight and flips pages past the end. A question or reply description has at most 3 lines, with `...` when cut, and long content says "See screen" |
@@ -408,7 +410,7 @@ Use it when you hand the keyboard on, or want it back in the state you first rec
 Good to know:
 
 - If the keyboard is activated and online, it first unbinds itself in the Tuya cloud. **When offline it only clears itself locally**, and you have to delete the old device in the Tuya app yourself.
-- Afterwards the Tuya PID, UUID and AuthKey are gone and the Tuya cloud is off. Write them again as in 2.5 when you need it.
+- Afterwards the Tuya PID, UUID and AuthKey written on the device are gone and the Tuya cloud is off. Write them again as in 2.5 when you need it. Exception: a PID compiled into the firmware (your own build with CONFIG_TUYA_PRODUCT_ID) is not cleared and still shows as set; the Companion shows its PID source as "Built into the firmware". The public firmware has an empty PID, so write it again.
 - Bluetooth pairing is cleared, so the Companion must pair again: use "Settings > BLE pairing", or connect USB (see 2.3).
 - The firmware's anti-rollback version record is kept. A reset does not allow installing an older version.
 - To change Wi-Fi or switch Tuya account you do not need a reset. See section 6.
@@ -459,7 +461,7 @@ Seven pages on the left:
 | Scenes | The scene list: create, switch, import and export, and the favourites on the keyboard |
 | Control | Kiro Crew link state and chat list. "A / B / C keys" binding. Watched chats. The "legacy shortcut" part at the bottom (key injection into the Kiro Crew window, with Kiro Crew's status hooks for status) is a fallback for when Kiro Crew's local interface cannot be reached. You normally do not need it |
 | Device settings | Volume and brightness. Keyboard settings. "Device info" (the same as the keyboard's Device info page, with copy buttons) |
-| Advanced settings | Bluetooth pairing (over USB). Writing the Tuya PID, UUID and AuthKey. Unbind device. Firmware update. Rarely needed |
+| Advanced settings | Bluetooth pairing (USB). Writing the Tuya PID, UUID and AuthKey. Unbind device. Firmware update. Rarely needed |
 | Logs | The event stream between keyboard and Companion. Look here when troubleshooting |
 
 **What needs USB**: writing Wi-Fi, writing the Tuya PID and UUID/AuthKey, opening the pairing window, Bluetooth pairing and clearing it over USB, unbinding, deleting saved Wi-Fi, and firmware update. (Pairing over Bluetooth without USB is the exception. You confirm it on the keyboard with a code.) Over Bluetooth these buttons are greyed out and only show state. Opening the pairing window, unbinding, clearing the keyboard's Bluetooth pairing and firmware update also need a K6 confirmation on the keyboard.

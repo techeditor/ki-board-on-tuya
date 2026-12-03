@@ -15,7 +15,7 @@
 
 #define INPUT_LINE_BYTES 96U /* one wrapped line: 226 px is at most ~37 ASCII or 18 CJK characters at 12 px */
 
-void ak_inputbar_draw(const char *text, ak_scroll_t *scroll)
+void ak_inputbar_draw(const char *text, size_t caret, ak_scroll_t *scroll)
 {
     uint16_t lines = ak_inputbar_lines(text);
     uint16_t rows  = ak_inputbar_rows(lines);
@@ -62,6 +62,15 @@ void ak_inputbar_draw(const char *text, ak_scroll_t *scroll)
                               AK_UI_TEXT, AK_UI_BG);
         p += len > 0U ? len : 1U;
         shown++;
+    }
+
+    /* Caret: a 1 px vertical line in the accent colour, one row high. */
+    uint16_t cl;
+    uint16_t cx;
+    ak_inputbar_caret_pos(text, caret, &cl, &cx);
+    if (cl >= scroll->first && cl < (uint16_t)(scroll->first + rows)) {
+        ak_gfx_fill_rect((uint16_t)(x + 1U + LCD_PAD + cx), (uint16_t)(top + 2U + (cl - scroll->first) * LCD_L), 1U,
+                         LCD_L, AK_UI_TEXT_ACCENT);
     }
 
     /* Scroll bar (FR-17 style), only when the text is longer than the strip. */

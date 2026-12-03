@@ -2,6 +2,7 @@
  * literals in components. Fallback chain: selected locale → en → key name. */
 import { createContext, useContext, type ReactNode } from "react";
 
+import { HOST_OS, type HostOs } from "../app/platform";
 import en from "./en.json";
 import zh from "./zh.json";
 
@@ -20,9 +21,25 @@ export function isLocale(v: unknown): v is Locale {
   return v === "en" || v === "zh";
 }
 
+/** Catalog text for a key. On macOS a `<key>@macos` entry wins, so Windows
+ *  wording is never touched by the macOS port. */
+function lookup(locale: Locale, key: string, os: HostOs): string | undefined {
+  if (os === "macos") {
+    const mac = `${key}@macos`;
+    const hit = CATALOGS[locale]?.[mac] ?? CATALOGS.en[mac];
+    if (hit !== undefined) return hit;
+  }
+  return CATALOGS[locale]?.[key] ?? CATALOGS.en[key];
+}
+
 /** Resolve a key with {var} interpolation; falls back locale → en → key. */
-export function translate(locale: Locale, key: string, vars?: Record<string, string | number>): string {
-  const raw = CATALOGS[locale]?.[key] ?? CATALOGS.en[key] ?? key;
+export function translate(
+  locale: Locale,
+  key: string,
+  vars?: Record<string, string | number>,
+  os: HostOs = HOST_OS,
+): string {
+  const raw = lookup(locale, key, os) ?? key;
   if (!vars) return raw;
   return raw.replace(/\{(\w+)\}/g, (_m, name: string) =>
     name in vars ? String(vars[name]) : `{${name}}`,

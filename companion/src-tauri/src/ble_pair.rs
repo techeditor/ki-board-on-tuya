@@ -99,7 +99,7 @@ fn hex_field<const N: usize>(payload: &serde_json::Value, key: &str) -> Option<[
 fn refusal(ty: &str, payload: &serde_json::Value) -> String {
     if ty == "sec_pair_fail" {
         let reason = payload.get("reason").and_then(|r| r.as_str()).unwrap_or("unknown");
-        format!("keyboard ended the pairing: {reason}")
+        format!("ble_pair_refused:{reason}")
     } else {
         format!("unexpected frame during pairing: {ty}")
     }
@@ -184,7 +184,7 @@ impl Pairing {
         }
         let nb = hex_field::<NONCE_LEN>(&payload, "nb").ok_or("bad keyboard nonce")?;
         if commit_b(&self.pb, &self.pc, &nb) != self.cb {
-            return Err("keyboard nonce does not match its commitment (possible attack); pairing stopped".into());
+            return Err("ble_pair_nonce_mismatch".into());
         }
         self.key = Some(derive(&self.shared, &self.nc, &nb));
         self.shared = [0; 32];
@@ -208,7 +208,7 @@ impl Pairing {
         let key = self.key.take().ok_or("pairing finished before the code step")?;
         let id = ble_sec::key_id(&key);
         if payload.get("key_id").and_then(|v| v.as_str()) != Some(id.as_str()) {
-            return Err("keyboard key id does not match; pairing not saved".into());
+            return Err("ble_pair_key_id_mismatch".into());
         }
         Ok((key, id))
     }
@@ -289,7 +289,7 @@ mod tests {
         let mut other = nb;
         other[0] ^= 1;
         let err = p.on_board_nonce(&nonce_line(&other)).unwrap_err();
-        assert!(err.contains("commitment"), "{err}");
+        assert_eq!(err, "ble_pair_nonce_mismatch");
     }
 
     #[test]
@@ -298,7 +298,7 @@ mod tests {
         let err = p
             .on_response("{\"v\":1,\"type\":\"sec_pair_fail\",\"payload\":{\"reason\":\"timeout\"}}")
             .unwrap_err();
-        assert!(err.contains("timeout"), "{err}");
+        assert_eq!(err, "ble_pair_refused:timeout");
         let mut bad = vb::<65>("pb");
         bad[64] ^= 1;
         let rsp = format!(

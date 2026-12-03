@@ -54,6 +54,8 @@ export type DeviceSettings = {
   /** Tuya product ID state: "present" / "pending" (written, restart to apply) /
    * "missing"; absent from older firmware. The value itself is never reported. */
   pid?: string;
+  /** Where the PID in effect comes from: "kv" / "compile_time" / "none"; absent from older firmware. */
+  pid_source?: string;
 };
 
 /** Result of a send_pid write (pid-status event). */

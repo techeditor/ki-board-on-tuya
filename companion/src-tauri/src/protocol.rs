@@ -775,12 +775,25 @@ pub struct DeviceInfoPayload {
     pub ble_paired: Option<bool>,
     #[serde(default)]
     pub pid: Option<bool>,
+    /// Where the PID in effect comes from: "kv" / "compile_time" / "none". Optional: older
+    /// firmware does not send it, and any value that is not a string counts as absent.
+    #[serde(default, deserialize_with = "lenient_string")]
+    pub pid_source: Option<String>,
     #[serde(default)]
     pub uuid: Option<bool>,
     #[serde(default)]
     pub authkey: Option<bool>,
     #[serde(default)]
     pub license: Option<bool>,
+}
+
+/// An optional text field that never fails the frame: a string is kept, anything else
+/// (a number, a bool, an object, null) reads as absent.
+fn lenient_string<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+    Ok(match Option::<Value>::deserialize(d)? {
+        Some(Value::String(s)) => Some(s),
+        _ => None,
+    })
 }
 
 /// `device_settings_state` payload: the values currently applied by the AK.
@@ -812,6 +825,11 @@ pub struct DeviceSettingsPayload {
     /// "missing"; never the PID itself. Absent from older firmware.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pid: Option<String>,
+    /// Where the PID in effect comes from: "kv" (written to the device) / "compile_time" /
+    /// "none". Optional; absent from older firmware. A non-string value counts as absent so
+    /// it can never drop the whole frame.
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "lenient_string")]
+    pub pid_source: Option<String>,
     /// Status only (FR-02): whether the keyboard holds a BLE pairing key.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ble_paired: Option<bool>,
@@ -1571,6 +1589,49 @@ mod tests {
     }
 
     #[test]
+    fn pid_source_is_optional_and_never_drops_the_row() {
+        let dev = |extra: &str| {
+            format!(r#"{{"v":1,"seq":9,"type":"device_info","payload":{{"fw":"0.3.98","pid":true{extra}}}}}"#)
+        };
+        let set = |extra: &str| {
+            format!(
+                r#"{{"v":1,"seq":7,"type":"device_settings_state","payload":{{"volume":60,"brightness":80,"pid":"present"{extra}}}}}"#
+            )
+        };
+        for (raw, want) in [("kv", "kv"), ("compile_time", "compile_time"), ("none", "none")] {
+            match decode_line(&dev(&format!(r#","pid_source":"{raw}""#))).unwrap() {
+                Inbound::DeviceInfo { payload, .. } => assert_eq!(payload.pid_source.as_deref(), Some(want)),
+                other => panic!("{other:?}"),
+            }
+            match decode_line(&set(&format!(r#","pid_source":"{raw}""#))).unwrap() {
+                Inbound::DeviceSettings { payload, .. } => {
+                    assert_eq!(payload.pid_source.as_deref(), Some(want));
+                    assert_eq!(payload.pid.as_deref(), Some("present"));
+                }
+                other => panic!("{other:?}"),
+            }
+        }
+        // Older firmware: no field. A wrong type (number, bool, null, object) reads as absent
+        // and the row, with its other fields, is kept.
+        for extra in ["", r#","pid_source":3"#, r#","pid_source":true"#, r#","pid_source":null"#, r#","pid_source":{"a":1}"#] {
+            match decode_line(&dev(extra)).unwrap() {
+                Inbound::DeviceInfo { payload, .. } => {
+                    assert_eq!(payload.pid_source, None, "{extra}");
+                    assert_eq!(payload.pid, Some(true));
+                }
+                other => panic!("{other:?}"),
+            }
+            match decode_line(&set(extra)).unwrap() {
+                Inbound::DeviceSettings { payload, .. } => {
+                    assert_eq!(payload.pid_source, None, "{extra}");
+                    assert_eq!((payload.volume, payload.pid.as_deref()), (60, Some("present")));
+                }
+                other => panic!("{other:?}"),
+            }
+        }
+    }
+
+    #[test]
     fn device_info_decodes_the_firmware_example_frame() {
         // The example frame from the firmware report (chat-93, 0.3.98) and protocol.md.
         let frame = decode_line(
@@ -1594,6 +1655,7 @@ mod tests {
                     ble_name: "Ki-board-D3E4F5".into(),
                     ble_paired: Some(true),
                     pid: Some(true),
+                    pid_source: None,
                     uuid: Some(true),
                     authkey: Some(true),
                     license: Some(true),

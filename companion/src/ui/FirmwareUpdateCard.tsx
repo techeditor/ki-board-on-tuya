@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
+import { localizeError } from "../app/errorCodes";
 import { useI18n } from "../i18n";
 
 type PackageInfo = { version: string; profile: string; key: string; image_size: number };
@@ -40,7 +41,7 @@ export function FirmwareUpdateCard({ usb, firmware }: { usb: boolean; firmware: 
       const bytes = new Uint8Array(await file.arrayBuffer());
       setPkg(await invoke<PackageInfo>("ota_load", { dataB64: toBase64(bytes) }));
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      setError(localizeError(e instanceof Error ? e.message : String(e), t));
     }
   }
 
@@ -49,7 +50,7 @@ export function FirmwareUpdateCard({ usb, firmware }: { usb: boolean; firmware: 
     try {
       await invoke(cmd);
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      setError(localizeError(e instanceof Error ? e.message : String(e), t));
     }
   }
 

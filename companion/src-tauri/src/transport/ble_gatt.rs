@@ -402,7 +402,7 @@ async fn handshake(
     loop {
         tokio::select! {
             note = notifications.next() => {
-                let note = note.ok_or("BLE link closed during the handshake")?;
+                let note = note.ok_or("ble_link_closed")?;
                 if note.uuid != notify_char.uuid {
                     continue;
                 }
@@ -415,7 +415,7 @@ async fn handshake(
             _ = &mut deadline => {
                 // Also what a keyboard after Settings > Reset system answers:
                 // it no longer knows the key this PC kept.
-                return Err("keyboard did not accept this PC's BLE pairing (it may have been reset): pair again with Pair over Bluetooth (keyboard Settings > BLE pairing) or over USB".into());
+                return Err("ble_key_rejected".into());
             }
         }
     }
@@ -443,7 +443,7 @@ async fn next_line(
     loop {
         tokio::select! {
             note = notifications.next() => {
-                let note = note.ok_or("BLE link closed during pairing")?;
+                let note = note.ok_or("ble_link_closed")?;
                 if note.uuid != notify_char.uuid {
                     continue;
                 }
@@ -524,11 +524,11 @@ async fn pair_exchange(
     let mut pairing = Pairing::new()?;
 
     write_frame(peripheral, write_char, pairing.request_line().as_bytes()).await?;
-    let no_window = "the keyboard did not answer: open Settings > BLE pairing on the keyboard first";
+    let no_window = "ble_pair_no_window";
     let rsp = next_line(&mut notes, notify_char, &mut acc, &mut pending, PAIR_STEP_SECS, no_window).await?;
     let nonce = pairing.on_response(&rsp)?;
     write_frame(peripheral, write_char, nonce.as_bytes()).await?;
-    let line = next_line(&mut notes, notify_char, &mut acc, &mut pending, PAIR_STEP_SECS, "keyboard did not answer")
+    let line = next_line(&mut notes, notify_char, &mut acc, &mut pending, PAIR_STEP_SECS, "ble_pair_no_answer")
         .await?;
     let code = pairing.on_board_nonce(&line)?;
     // An answer sent before the code was on screen cannot be a comparison:
@@ -552,7 +552,7 @@ async fn pair_exchange(
                 }
                 Ok(false) | Err(std_mpsc::TryRecvError::Disconnected) => {
                     let _ = write_frame(peripheral, write_char, Pairing::cancel_line().as_bytes()).await;
-                    return Err("pairing cancelled on this PC".into());
+                    return Err("ble_pair_cancelled".into());
                 }
                 Err(std_mpsc::TryRecvError::Empty) => {}
             }
@@ -560,7 +560,7 @@ async fn pair_exchange(
         let left = deadline.saturating_duration_since(tokio::time::Instant::now());
         if left.is_zero() {
             let _ = write_frame(peripheral, write_char, Pairing::cancel_line().as_bytes()).await;
-            return Err("pairing timed out (press K6 on the keyboard within 30 s)".into());
+            return Err("ble_pair_timeout".into());
         }
         if let Some(line) = pending.pop_front() {
             return pairing.on_done(&line);
@@ -569,7 +569,7 @@ async fn pair_exchange(
         let wait = left.min(Duration::from_millis(100));
         tokio::select! {
             note = notes.next() => {
-                let note = note.ok_or("BLE link closed during pairing")?;
+                let note = note.ok_or("ble_link_closed")?;
                 if note.uuid == notify_char.uuid {
                     pending.extend(acc.push(&note.value));
                 }
@@ -606,7 +606,7 @@ async fn connect_peripheral(
     let peripheral = peripherals
         .into_iter()
         .find(|p| p.id().to_string() == device_id)
-        .ok_or_else(|| format!("ble device {device_id} not found (still advertising?)"))?;
+        .ok_or_else(|| "ble_device_not_found".to_string())?;
 
     diagnostics::record("INFO", "ble-connect", "peripheral connect begin");
     peripheral
@@ -685,10 +685,24 @@ async fn write_frame(
     } else {
         WriteType::WithResponse
     };
-    peripheral
-        .write(write_char, bytes, write_type)
-        .await
-        .map_err(|err| format!("ble write failed: {err}"))
+    // The keyboard reassembles lines from fragments (ak_rx reader), so a long
+    // frame (pairing request ~190 bytes) is split. WinRT rejects a
+    // write-without-response above MTU-3 with E_INVALIDARG (0x80070057).
+    for chunk in chunk_frame(bytes) {
+        peripheral
+            .write(write_char, chunk, write_type)
+            .await
+            .map_err(|err| format!("ble write failed: {err}"))?;
+    }
+    Ok(())
+}
+
+/// Largest write that fits the default 23-byte ATT MTU (23 - 3 header).
+// shortcut: the real negotiated MTU is not exposed by btleplug, upgrade when it is.
+const BLE_WRITE_CHUNK: usize = 20;
+
+fn chunk_frame(bytes: &[u8]) -> std::slice::Chunks<'_, u8> {
+    bytes.chunks(BLE_WRITE_CHUNK)
 }
 
 /// Scan ~4s and return every peripheral whose advertised local name is either
@@ -788,7 +802,7 @@ async fn first_adapter() -> Result<Adapter, String> {
     adapters
         .into_iter()
         .next()
-        .ok_or_else(|| "no Bluetooth adapter found".to_string())
+        .ok_or_else(|| "ble_no_adapter".to_string())
 }
 
 #[cfg(test)]
@@ -870,5 +884,16 @@ mod tests {
         assert!(!matches_device_name("Ki-board-D3E4G5"));
         assert!(!matches_device_name("ki-board-D3E4F5"));
         assert!(!matches_device_name("Ki-board D3E4F5"));
+    }
+
+    #[test]
+    fn chunk_frame_splits_at_the_default_mtu_boundary() {
+        assert_eq!(chunk_frame(b"").count(), 0);
+        assert_eq!(chunk_frame(&[1u8; 20]).count(), 1);
+        let sizes: Vec<usize> = chunk_frame(&[1u8; 41]).map(|c| c.len()).collect();
+        assert_eq!(sizes, vec![20, 20, 1]);
+        let data: Vec<u8> = (0..190u8).collect();
+        let joined: Vec<u8> = chunk_frame(&data).flatten().copied().collect();
+        assert_eq!(joined, data);
     }
 }

@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- macOS only. Tauri merges this file into the bundle's Info.plist.
+     The localised usage strings are in macos/<lang>.lproj/InfoPlist.strings. -->
+<plist version="1.0">
+<dict>
+  <key>CFBundleDevelopmentRegion</key>
+  <string>en</string>
+  <key>CFBundleLocalizations</key>
+  <array>
+    <string>en</string>
+    <string>zh-Hans</string>
+  </array>
+  <key>NSMicrophoneUsageDescription</key>
+  <string>Ki-board Companion records your voice while you hold the voice key, to turn speech into text for Kiro Crew.</string>
+  <key>NSBluetoothAlwaysUsageDescription</key>
+  <string>Ki-board Companion connects to your Ki-board keyboard over Bluetooth.</string>
+</dict>
+</plist>

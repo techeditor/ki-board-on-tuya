@@ -7,6 +7,7 @@ import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 
+import { localizeError } from "../app/errorCodes";
 import { useI18n } from "../i18n";
 import { StateBadge } from "./primitives";
 
@@ -65,7 +66,7 @@ export function BleAirPair({ deviceId }: { deviceId: string }) {
         </div>
       )}
       {phase.kind === "done" && <StateBadge tone="success">{t("conn.airPair.done", { id: phase.keyId })}</StateBadge>}
-      {phase.kind === "failed" && <StateBadge tone="warning">{t("conn.airPair.failed", { reason: phase.reason })}</StateBadge>}
+      {phase.kind === "failed" && <StateBadge tone="warning">{t("conn.airPair.failed", { reason: localizeError(phase.reason, t) })}</StateBadge>}
     </div>
   );
 }

@@ -144,6 +144,27 @@ size_t ak_text_clip(const char *s, uint16_t max_px)
     return len;
 }
 
+const char *ak_text_fit(const char *s, uint16_t max_px, bool ellipsis, char *buf, size_t cap)
+{
+    if (s == NULL || ak_text_width(s) <= max_px || cap < 5U) {
+        return s == NULL ? "" : s;
+    }
+    uint16_t dots = ellipsis ? ak_text_width("...") : 0U;
+    size_t   n    = ak_text_clip(s, max_px > dots ? (uint16_t)(max_px - dots) : 0U);
+    if (n > cap - 4U) {
+        n = cap - 4U;
+        while (n > 0U && ((unsigned char)s[n] & 0xC0U) == 0x80U) {
+            n--;
+        }
+    }
+    while (ellipsis && n > 0U && s[n - 1U] == '.') {
+        n--;
+    }
+    memcpy(buf, s, n);
+    memcpy(buf + n, ellipsis ? "..." : "", ellipsis ? 4U : 1U);
+    return buf;
+}
+
 bool ak_text_is_wide(const char *s, size_t n)
 {
     for (size_t i = 0U; s != NULL && i < n && s[i] != '\0'; i++) {
@@ -277,4 +298,9 @@ void ak_text_utf8_trim(char *s)
     if (lead - 1U + need > len) {
         s[lead - 1U] = '\0';
     }
+}
+
+bool ak_text_repeats_last(const char *last, bool last_from_agent, const char *text)
+{
+    return last != NULL && text != NULL && last_from_agent && text[0] != '\0' && strcmp(last, text) == 0;
 }

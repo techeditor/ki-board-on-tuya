@@ -52,10 +52,17 @@ export function frameFromEvent(p: Partial<DeviceInfoFrame>): DeviceInfoFrame {
     ble_name: p.ble_name ?? "",
     ble_paired: p.ble_paired ?? null,
     pid: p.pid ?? null,
+    pid_source: typeof p.pid_source === "string" ? p.pid_source : null,
     uuid: p.uuid ?? null,
     authkey: p.authkey ?? null,
     license: p.license ?? null,
   };
+}
+
+/** Where the PID in effect comes from, in words. Only the three known values have a text; a missing
+ * or unknown value gives null (the row then shows no source, and nothing is an error). `raw` is for the tooltip. */
+export function pidSourceText(t: T, raw: string | null | undefined): { text: string; raw: string } | null {
+  return raw === "kv" || raw === "compile_time" || raw === "none" ? { text: t(`conn.pid.src.${raw}`), raw } : null;
 }
 
 /** `prefix.raw` translated; the raw value when the keyboard sends a state we have no text for. */

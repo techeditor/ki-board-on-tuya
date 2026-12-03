@@ -1,0 +1,3 @@
+/* macOS permission prompts (English). */
+"NSMicrophoneUsageDescription" = "Ki-board Companion records your voice while you hold the voice key, to turn speech into text for Kiro Crew.";
+"NSBluetoothAlwaysUsageDescription" = "Ki-board Companion connects to your Ki-board keyboard over Bluetooth.";

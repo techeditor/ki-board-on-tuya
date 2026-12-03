@@ -52,7 +52,7 @@ Details: [docs/architecture.md](docs/architecture.md) (in Chinese).
 ├── firmware/app/        # product firmware (TuyaOpen, C)
 ├── companion/           # desktop Companion app (Tauri: Rust + React/TS)
 ├── shared/protocol/     # authoritative wire-protocol spec
-├── docs/                # architecture overview, user manual
+├── docs/                # architecture overview, user manual, release history
 └── hardware/            # pin map and design exports
 ```
 
@@ -89,6 +89,7 @@ cd src-tauri && cargo check   # Rust build check
 | [shared/protocol/protocol.md](shared/protocol/protocol.md) | Authoritative protocol spec |
 | [docs/architecture.md](docs/architecture.md) | Architecture overview |
 | [docs/user-manual.en.md](docs/user-manual.en.md) | User manual ([中文](docs/user-manual.md)) |
+| [docs/release-history.en.md](docs/release-history.en.md) | Release history: hardware, firmware and Companion versions ([中文](docs/release-history.md)) |
 
 ## Contributing
 

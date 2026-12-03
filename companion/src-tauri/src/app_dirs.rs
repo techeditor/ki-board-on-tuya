@@ -46,6 +46,30 @@ pub fn companion_file(name: &str) -> PathBuf {
     companion_dir().join(name)
 }
 
+/// Program that opens a folder in the platform file manager. macOS uses an
+/// absolute path: an app started from Finder gets PATH `/usr/bin:/bin:/usr/sbin:/sbin`
+/// and nothing else, so a bare name is not something to rely on.
+fn file_manager() -> Option<&'static str> {
+    if cfg!(target_os = "windows") {
+        Some("explorer.exe")
+    } else if cfg!(target_os = "macos") {
+        Some("/usr/bin/open")
+    } else {
+        None
+    }
+}
+
+/// Show `dir` in Explorer (Windows) or Finder (macOS). The path is passed as a
+/// single argument, never through a shell.
+pub fn reveal_dir(dir: &std::path::Path) -> Result<(), String> {
+    let program = file_manager().ok_or("opening a folder is not supported on this platform")?;
+    std::process::Command::new(program)
+        .arg(dir)
+        .spawn()
+        .map(|_| ())
+        .map_err(|e| format!("open folder {}: {e}", dir.display()))
+}
+
 fn env_home() -> Option<PathBuf> {
     for key in ["HOME", "USERPROFILE"] {
         if let Ok(v) = std::env::var(key) {
@@ -83,5 +107,19 @@ mod tests {
         // asserts the pure join shape rather than a specific home.)
         let d = companion_dir();
         assert!(d.is_absolute() || d.starts_with(std::env::temp_dir()));
+    }
+
+    #[test]
+    fn file_manager_per_platform() {
+        let p = file_manager();
+        if cfg!(target_os = "windows") {
+            assert_eq!(p, Some("explorer.exe"));
+        } else if cfg!(target_os = "macos") {
+            // Absolute: a Finder-launched app has no user PATH.
+            assert_eq!(p, Some("/usr/bin/open"));
+        } else {
+            assert_eq!(p, None);
+            assert!(reveal_dir(std::path::Path::new("/tmp")).is_err());
+        }
     }
 }

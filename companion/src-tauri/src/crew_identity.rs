@@ -5,7 +5,8 @@
 //! which process owns the listening socket and accepts it only when:
 //!
 //! (a) the process belongs to the current user (Windows: token user SID;
-//!     Linux: socket owner UID from `/proc/net/tcp`), and
+//!     Linux: socket owner UID from `/proc/net/tcp`; macOS: the listener PID
+//!     from `netstat -anv`, then the process's effective UID from libproc), and
 //! (b) its executable is the Kiro Crew gateway: a file inside the Kiro Crew install
 //!     root (the parent of the Crew home, `~/.kiro` by default), under a
 //!     top-level directory whose name starts with `crew` (`crew-python`,
@@ -23,6 +24,11 @@
 //!     spawned it; Crew's own `cli_server_stop._desktop_supervisor_pid` reads
 //!     the same rule), or, when that ancestor is gone (the app quit), `<app>`
 //!     still holds the app's own `*kiro*.exe`.
+//!     macOS: `<app>` is `KiroCrew.app/Contents` in `/Applications` or
+//!     `~/Applications`, the interpreter is `<app>/Resources/backend-dist/
+//!     kirocrew-backend*/bin/python3.12`, and the vouching ancestor is
+//!     `<app>/MacOS/KiroCrew` (or, after the app quit, `<app>/MacOS/KiroCrew`
+//!     and `<app>/Info.plist` still exist as regular files).
 //!
 //! Every listener that can accept a 127.0.0.1 connection on the port
 //! (bound to 127.0.0.1 or 0.0.0.0) must pass. Anything unknown fails closed.
@@ -189,7 +195,10 @@ pub fn bundled_app_root(exe: &Path, app_roots: &[PathBuf], fold_case: bool) -> R
         }
         let rest = &e[r.len()..e.len() - 1];
         let shape_ok = (rest.len() == 3 || (rest.len() == 4 && rest[3] == "bin"))
-            && rest[0] == "resources"
+            // A macOS bundle spells it `Resources` (exact, case-sensitive
+            // compare); with `fold_case` (Windows) the part is already
+            // lower-cased, so Windows behaviour is unchanged.
+            && (rest[0] == "resources" || (!fold_case && rest[0] == "Resources"))
             && rest[1] == "backend-dist"
             && rest[2].starts_with("kirocrew-backend");
         return if shape_ok {
@@ -226,10 +235,19 @@ fn desktop_vouches(q: &dyn ListenerQuery, pid: u32, exe: &Path, app: &Path, fold
             Err(format!("started by {}, not by the Kiro Crew app", anc.display()))
         };
     }
-    let has_app = q.file_names(app).iter().any(|n| {
-        let n = n.to_lowercase();
-        n.ends_with(".exe") && n.contains("kiro") && !n.starts_with("uninstall")
-    });
+    let has_app = if fold_case {
+        q.file_names(app).iter().any(|n| {
+            let n = n.to_lowercase();
+            n.ends_with(".exe") && n.contains("kiro") && !n.starts_with("uninstall")
+        })
+    } else {
+        // macOS: `<app>` is `KiroCrew.app/Contents`. Exact names only (not any
+        // `*kiro*` file): the app binary `MacOS/KiroCrew` and `Info.plist`.
+        // shortcut: a same-user process can still create both files; checking
+        // the bundle's code signature is the upgrade (needs Developer ID).
+        q.file_names(&app.join("MacOS")).iter().any(|n| n == "KiroCrew")
+            && q.file_names(app).iter().any(|n| n == "Info.plist")
+    };
     if has_app {
         Ok(())
     } else {
@@ -335,16 +353,227 @@ pub mod linux {
 
 // ─────────────────────────────── macOS ───────────────────────────────
 
+// Listener PIDs come from `netstat -anv -p tcp`: it reads the kernel's
+// `net.inet.tcp.pcblist_n`, the one unprivileged source that also shows other
+// users' sockets with their PIDs, so an impostor next to the gateway is seen.
+// UID, parent and image path come from libproc. Any row or process that
+// cannot be read fails closed.
 #[cfg(target_os = "macos")]
 impl ListenerQuery for SystemQuery {
-    // shortcut: no macOS query yet (the macOS Companion lives on its own
-    // branch); fail closed. Upgrade with libproc proc_pidfdinfo +
-    // proc_pidpath + proc_pidinfo(PROC_PIDTBSDINFO) for the UID.
-    fn listeners(&self, _port: u16) -> Result<Vec<Listener>, String> {
-        Err("port owner lookup is not implemented on macOS yet".into())
+    fn listeners(&self, port: u16) -> Result<Vec<Listener>, String> {
+        mac::listeners(port)
     }
     fn current_user(&self) -> Result<OwnerId, String> {
         Ok(OwnerId(current_uid().to_string()))
+    }
+    fn ancestor_exes(&self, pid: u32) -> Vec<PathBuf> {
+        mac::ancestor_exes(pid)
+    }
+}
+
+/// Pure parsing of `netstat -anv -p tcp` (compiled on every host for tests).
+#[cfg(any(target_os = "macos", test))]
+pub mod netstat {
+    /// Whether a netstat local address (`127.0.0.1.5476`, `*.5476`,
+    /// `::1.5476`) is on `port` and reachable through loopback.
+    fn loopback_on_port(local: &str, port: u16) -> bool {
+        let Some((host, p)) = local.rsplit_once('.') else { return false };
+        if p.parse::<u16>().ok() != Some(port) {
+            return false;
+        }
+        host == "*" || host.starts_with("127.") || host == "::1" || host.starts_with("::ffff:127.")
+    }
+
+    /// Run `cmd` and return its stdout, failing (and killing the child) when
+    /// it does not finish within `limit` or exits non-zero.
+    pub fn run_with_timeout(mut cmd: std::process::Command, limit: std::time::Duration) -> Result<Vec<u8>, String> {
+        use std::io::Read;
+        use std::process::Stdio;
+        let start = std::time::Instant::now();
+        let mut child = cmd
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|e| format!("{}: {e}", cmd.get_program().to_string_lossy()))?;
+        let mut stdout = child.stdout.take().ok_or("no stdout")?;
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let mut buf = Vec::new();
+            let _ = tx.send(stdout.read_to_end(&mut buf).map(|_| buf));
+        });
+        let fail = |child: &mut std::process::Child, why: String| {
+            let _ = child.kill();
+            let _ = child.wait();
+            Err(why)
+        };
+        let bytes = match rx.recv_timeout(limit) {
+            Ok(Ok(b)) => b,
+            Ok(Err(e)) => return fail(&mut child, format!("reading output: {e}")),
+            Err(_) => return fail(&mut child, format!("timed out after {limit:?}")),
+        };
+        loop {
+            match child.try_wait() {
+                Ok(Some(st)) if st.success() => return Ok(bytes),
+                Ok(Some(st)) => return Err(format!("exited with {st}")),
+                Ok(None) if start.elapsed() < limit => std::thread::sleep(std::time::Duration::from_millis(5)),
+                Ok(None) => return fail(&mut child, format!("timed out after {limit:?}")),
+                Err(e) => return fail(&mut child, format!("wait: {e}")),
+            }
+        }
+    }
+
+    /// One-slot cache of the last successful listener scan, keyed by port.
+    /// It only saves forking `netstat` for every request; the caller still
+    /// runs the full identity check on what it returns. Failures are not cached.
+    pub struct ScanCache<T>(std::sync::Mutex<Option<(u16, std::time::Instant, T)>>);
+
+    impl<T> Default for ScanCache<T> {
+        fn default() -> Self {
+            Self::new()
+        }
+    }
+
+    impl<T> ScanCache<T> {
+        pub const fn new() -> Self {
+            ScanCache(std::sync::Mutex::new(None))
+        }
+    }
+
+    impl<T: Clone> ScanCache<T> {
+        /// The lock is held while `scan` runs, so concurrent callers share one scan.
+        pub fn get_or_scan(
+            &self,
+            port: u16,
+            now: std::time::Instant,
+            ttl: std::time::Duration,
+            scan: impl FnOnce() -> Result<T, String>,
+        ) -> Result<T, String> {
+            let mut slot = self.0.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some((p, at, v)) = slot.as_ref() {
+                if *p == port && now >= *at && now - *at < ttl {
+                    return Ok(v.clone());
+                }
+            }
+            *slot = None;
+            let v = scan()?;
+            *slot = Some((port, now, v.clone()));
+            Ok(v)
+        }
+    }
+
+    /// The PID of one LISTEN row, by column position. After
+    /// `rxbytes txbytes rhiwat shiwat` comes `process:pid` (the process name is
+    /// chosen by the listener and may hold spaces and `:<digits>`), then the two
+    /// hex columns `state options`. So the process field is everything between
+    /// column 10 and the last two tokens, and only its last token carries the
+    /// PID. Trusted only when exactly one token of the field ends in
+    /// `:<digits>`: a name that fakes another PID makes two and is refused.
+    fn row_pid(f: &[&str]) -> Option<u32> {
+        let hex = |t: &&str| !t.is_empty() && t.bytes().all(|b| b.is_ascii_hexdigit());
+        if f.len() < 13 || !f[6..10].iter().all(|t| t.bytes().all(|b| b.is_ascii_digit())) || !f[f.len() - 2..].iter().all(hex)
+        {
+            return None;
+        }
+        let field = &f[10..f.len() - 2];
+        let ends_in_pid = |t: &str| t.rsplit_once(':').is_some_and(|(_, p)| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()));
+        if field.iter().filter(|t| ends_in_pid(t)).count() != 1 {
+            return None;
+        }
+        let (_, pid) = field.last()?.rsplit_once(':')?;
+        pid.parse::<u32>().ok().filter(|&p| p != 0)
+    }
+
+    /// PIDs of every TCP LISTEN socket that accepts loopback on `port`.
+    /// Err when a matching row has no readable PID (format changed): the
+    /// caller fails closed instead of skipping a listener.
+    pub fn listener_pids(text: &str, port: u16) -> Result<Vec<u32>, String> {
+        let mut out = Vec::new();
+        for line in text.lines() {
+            let f: Vec<&str> = line.split_whitespace().collect();
+            if f.len() < 6 || !f[0].starts_with("tcp") || f[5] != "LISTEN" || !loopback_on_port(f[3], port) {
+                continue;
+            }
+            let pid = row_pid(&f).ok_or_else(|| format!("netstat row without a trusted process id: {}", line.trim()))?;
+            if !out.contains(&pid) {
+                out.push(pid);
+            }
+        }
+        Ok(out)
+    }
+}
+
+#[cfg(target_os = "macos")]
+mod mac {
+    use super::{Listener, OwnerId, ANCESTOR_DEPTH};
+    use std::path::PathBuf;
+    use std::time::{Duration, Instant};
+
+    /// Absolute: a Finder-launched app has PATH `/usr/bin:/bin:/usr/sbin:/sbin` only.
+    const NETSTAT: &str = "/usr/sbin/netstat";
+
+    /// (effective uid, parent pid) of `pid`.
+    fn bsd_info(pid: u32) -> Option<(u32, u32)> {
+        let mut info: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
+        let size = std::mem::size_of::<libc::proc_bsdinfo>() as libc::c_int;
+        // SAFETY: the buffer is a zeroed proc_bsdinfo of exactly `size` bytes.
+        let n = unsafe {
+            libc::proc_pidinfo(pid as libc::c_int, libc::PROC_PIDTBSDINFO, 0, (&mut info as *mut libc::proc_bsdinfo).cast(), size)
+        };
+        (n == size).then_some((info.pbi_uid, info.pbi_ppid))
+    }
+
+    fn image_path(pid: u32) -> Option<PathBuf> {
+        let mut buf = vec![0u8; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
+        // SAFETY: buf is writable for its full length.
+        let n = unsafe { libc::proc_pidpath(pid as libc::c_int, buf.as_mut_ptr().cast(), buf.len() as u32) };
+        if n <= 0 {
+            return None;
+        }
+        buf.truncate(n as usize);
+        Some(PathBuf::from(String::from_utf8(buf).ok()?))
+    }
+
+    /// A hung `netstat` fails the check instead of blocking the request.
+    const NETSTAT_TIMEOUT: Duration = Duration::from_secs(3);
+    /// Requests within this window reuse the last scan (owner, path and
+    /// ancestry are still checked on every call).
+    const SCAN_TTL: Duration = Duration::from_secs(1);
+    static SCANS: super::netstat::ScanCache<Vec<Listener>> = super::netstat::ScanCache::new();
+
+    pub fn listeners(port: u16) -> Result<Vec<Listener>, String> {
+        SCANS.get_or_scan(port, Instant::now(), SCAN_TTL, || scan(port))
+    }
+
+    fn scan(port: u16) -> Result<Vec<Listener>, String> {
+        let mut cmd = std::process::Command::new(NETSTAT);
+        cmd.args(["-anv", "-p", "tcp"]);
+        let out = super::netstat::run_with_timeout(cmd, NETSTAT_TIMEOUT).map_err(|e| format!("{NETSTAT}: {e}"))?;
+        let text = String::from_utf8_lossy(&out);
+        let mut res = Vec::new();
+        for pid in super::netstat::listener_pids(&text, port)? {
+            let (uid, _) = bsd_info(pid).ok_or_else(|| format!("cannot read process {pid}"))?;
+            let exe = image_path(pid).ok_or_else(|| format!("cannot read the executable of process {pid}"))?;
+            res.push(Listener { pid, owner: OwnerId(uid.to_string()), exe });
+        }
+        Ok(res)
+    }
+
+    /// Parent chain of `pid`, stopping at launchd (pid 1): a gateway whose
+    /// app quit is re-parented to launchd, which vouches for nothing.
+    pub fn ancestor_exes(pid: u32) -> Vec<PathBuf> {
+        let mut out = Vec::new();
+        let mut cur = pid;
+        for _ in 0..ANCESTOR_DEPTH {
+            let Some((_, ppid)) = bsd_info(cur) else { break };
+            if ppid <= 1 {
+                break;
+            }
+            let Some(exe) = image_path(ppid) else { break };
+            out.push(exe);
+            cur = ppid;
+        }
+        out
     }
 }
 
@@ -363,10 +592,11 @@ impl ListenerQuery for SystemQuery {
     }
 }
 
-/// The Kiro Crew desktop app's install directories (Windows; empty
-/// elsewhere): the per-user default `%LOCALAPPDATA%\Programs\KiroCrew`, and
-/// the `InstallLocation` of every uninstall entry named "Kiro Crew" /
-/// "KiroCrew" (per-user and per-machine).
+/// The Kiro Crew desktop app's install directories. Windows: the per-user
+/// default `%LOCALAPPDATA%\Programs\KiroCrew`, and the `InstallLocation` of
+/// every uninstall entry named "Kiro Crew" / "KiroCrew" (per-user and
+/// per-machine). macOS: `Contents` of `KiroCrew.app` in `/Applications` and
+/// `~/Applications` (a translocated or elsewhere-copied app is not trusted).
 pub fn desktop_app_roots() -> Vec<PathBuf> {
     #[cfg(windows)]
     {
@@ -381,7 +611,13 @@ pub fn desktop_app_roots() -> Vec<PathBuf> {
         }
         out
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    {
+        let mut out = vec![PathBuf::from("/Applications/KiroCrew.app/Contents")];
+        out.push(crate::app_dirs::home_dir().join("Applications/KiroCrew.app/Contents"));
+        out
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
     {
         Vec::new()
     }
@@ -728,11 +964,13 @@ mod tests {
         listeners: Result<Vec<Listener>, String>,
         ancestors: Vec<&'static str>,
         files: Vec<&'static str>,
+        /// What `<app>/MacOS` holds (`files` is every other directory).
+        mac_files: Vec<&'static str>,
     }
 
     impl Mock {
         fn new(me: &'static str, listeners: Result<Vec<Listener>, String>) -> Self {
-            Mock { me, listeners, ancestors: vec![], files: vec![] }
+            Mock { me, listeners, ancestors: vec![], files: vec![], mac_files: vec![] }
         }
     }
 
@@ -746,8 +984,9 @@ mod tests {
         fn ancestor_exes(&self, _pid: u32) -> Vec<PathBuf> {
             self.ancestors.iter().map(PathBuf::from).collect()
         }
-        fn file_names(&self, _dir: &Path) -> Vec<String> {
-            self.files.iter().map(|f| f.to_string()).collect()
+        fn file_names(&self, dir: &Path) -> Vec<String> {
+            let names = if dir.ends_with("MacOS") { &self.mac_files } else { &self.files };
+            names.iter().map(|f| f.to_string()).collect()
         }
     }
 
@@ -925,5 +1164,208 @@ mod tests {
             linux::listening_sockets(table, 5476),
             vec![("1000".to_string(), "111".to_string()), ("1001".to_string(), "222".to_string())]
         );
+    }
+
+    // `netstat -anv -p tcp` rows as macOS 15 prints them (trimmed columns).
+    const NETSTAT: &str = "\
+Active Internet connections (including servers)
+Proto Recv-Q Send-Q  Local Address          Foreign Address        (state)          rxbytes      txbytes  rhiwat  shiwat          process:pid    state  options
+tcp6       0      0  ::1.5476               *.*                    LISTEN                 0            0  131072  131072       python3.12:73375  00100 00000006
+tcp4       0      0  127.0.0.1.5476         *.*                    LISTEN                 0            0  131072  131072       python3.12:73375  00100 00000006
+tcp4       0      0  *.5476                 *.*                    LISTEN                 0            0  131072  131072  Google Chrome H:812  00100 00000006
+tcp4       0      0  192.168.1.5.5476       *.*                    LISTEN                 0            0  131072  131072           nc:900  00100 00000006
+tcp4       0      0  127.0.0.1.5477         *.*                    LISTEN                 0            0  131072  131072 agentic-keyboard:1  00100 00000006
+tcp4       0      0  127.0.0.1.5476         127.0.0.1.60000        ESTABLISHED       10           20  131072  131072       python3.12:73375  00100 00000006
+";
+
+    #[test]
+    fn netstat_listener_pids_cover_every_loopback_listener() {
+        // ::1, 127.0.0.1 and the wildcard (another process, name with a space)
+        // are all reachable; a LAN-only bind and other ports are not.
+        assert_eq!(netstat::listener_pids(NETSTAT, 5476), Ok(vec![73375, 812]));
+        assert_eq!(netstat::listener_pids(NETSTAT, 5477), Ok(vec![1]));
+        assert_eq!(netstat::listener_pids(NETSTAT, 5999), Ok(vec![]));
+    }
+
+    #[test]
+    fn netstat_row_without_pid_fails_closed() {
+        let no_pid = "tcp4 0 0 127.0.0.1.5476 *.* LISTEN 0 0 131072 131072 00100 00000006\n";
+        assert!(netstat::listener_pids(no_pid, 5476).is_err());
+        let old_format = "tcp4 0 0 127.0.0.1.5476 *.* LISTEN\n";
+        assert!(netstat::listener_pids(old_format, 5476).is_err());
+        let pid0 = "tcp4 0 0 127.0.0.1.5476 *.* LISTEN 0 0 131072 131072 kernel_task:0 00100\n";
+        assert!(netstat::listener_pids(pid0, 5476).is_err());
+    }
+
+    const MAC_APP: &str = "/Applications/KiroCrew.app/Contents";
+    const MAC_GW: &str = "/Applications/KiroCrew.app/Contents/Resources/backend-dist/kirocrew-backend-arm64/bin/python3.12";
+
+    fn mac_roots() -> GatewayRoots {
+        GatewayRoots { install_root: PathBuf::from("/Users/u/.kiro"), app_roots: vec![PathBuf::from(MAC_APP)] }
+    }
+
+    #[test]
+    fn macos_desktop_bundled_gateway_passes() {
+        let mut q = Mock::new("503", Ok(vec![l(73375, "503", MAC_GW)]));
+        q.ancestors = vec!["/Applications/KiroCrew.app/Contents/MacOS/KiroCrew"];
+        assert_eq!(verify_gateway_with(&q, 5476, &mac_roots(), false), Ok(73375));
+        // The app quit (parent is launchd, so no ancestors): its binary is still there.
+        q.ancestors = vec![];
+        q.mac_files = vec!["KiroCrew"];
+        q.files = vec!["Info.plist", "Resources"];
+        assert_eq!(verify_gateway_with(&q, 5476, &mac_roots(), false), Ok(73375));
+    }
+
+    #[test]
+    fn resources_dir_case_rule_is_exact_outside_windows() {
+        let app = [PathBuf::from(MAC_APP)];
+        let at = |dir: &str| PathBuf::from(format!("{MAC_APP}/{dir}/backend-dist/kirocrew-backend-arm64/bin/python3.12"));
+        // macOS: the bundle's own spelling and (as before) the lower-case one pass; any other case does not.
+        assert!(bundled_app_root(&at("Resources"), &app, false).is_ok());
+        assert!(bundled_app_root(&at("resources"), &app, false).is_ok());
+        assert!(bundled_app_root(&at("RESOURCES"), &app, false).is_err());
+        assert!(bundled_app_root(&at("rEsOuRcEs"), &app, false).is_err());
+        // Windows (fold_case): same accept set as before the macOS port; paths fold to lower case first.
+        let win = [PathBuf::from("/c/Users/u/Programs/KiroCrew")];
+        let w = |dir: &str| PathBuf::from(format!("/c/Users/u/Programs/KiroCrew/{dir}/backend-dist/kirocrew-backend/python.exe"));
+        assert!(bundled_app_root(&w("resources"), &win, true).is_ok());
+        assert!(bundled_app_root(&w("resourcesx"), &win, true).is_err());
+        assert!(bundled_app_root(&w("res"), &win, true).is_err());
+    }
+
+    #[test]
+    fn macos_bundle_impostors_fail_closed() {
+        // Spawned by something other than the app.
+        let mut q = Mock::new("503", Ok(vec![l(5, "503", MAC_GW)]));
+        q.ancestors = vec!["/bin/zsh"];
+        assert!(matches!(verify_gateway_with(&q, 5476, &mac_roots(), false), Err(IdentityError::NotGateway { .. })));
+        // Same layout in a copied or translocated app.
+        let copied = "/private/var/folders/x/AppTranslocation/A/d/KiroCrew.app/Contents/Resources/backend-dist/kirocrew-backend-arm64/bin/python3.12";
+        let q = Mock { ancestors: vec![MAC_APP], ..Mock::new("503", Ok(vec![l(5, "503", copied)])) };
+        assert!(matches!(verify_gateway_with(&q, 5476, &mac_roots(), false), Err(IdentityError::NotGateway { .. })));
+        // Another user's gateway, even the real one.
+        let q = Mock::new("503", Ok(vec![l(5, "501", MAC_GW)]));
+        assert_eq!(verify_gateway_with(&q, 5476, &mac_roots(), false), Err(IdentityError::OwnerMismatch { pid: 5 }));
+        // App quit and no app binary left.
+        let q = Mock { files: vec!["Info.plist"], ..Mock::new("503", Ok(vec![l(5, "503", MAC_GW)])) };
+        assert!(matches!(verify_gateway_with(&q, 5476, &mac_roots(), false), Err(IdentityError::NotGateway { .. })));
+    }
+
+    // F4: after the app quit, only the exact app files vouch on macOS.
+    #[test]
+    fn macos_quit_fallback_needs_exact_app_files() {
+        let refused = |mac: Vec<&'static str>, other: Vec<&'static str>| {
+            let q = Mock { mac_files: mac, files: other, ..Mock::new("503", Ok(vec![l(5, "503", MAC_GW)])) };
+            matches!(verify_gateway_with(&q, 5476, &mac_roots(), false), Err(IdentityError::NotGateway { .. }))
+        };
+        assert!(!refused(vec!["KiroCrew"], vec!["Info.plist"]));
+        assert!(refused(vec!["kiro-x"], vec!["Info.plist"])); // any *kiro* name
+        assert!(refused(vec!["kiro.txt"], vec!["Info.plist"]));
+        assert!(refused(vec!["kirocrew"], vec!["Info.plist"])); // case-sensitive
+        assert!(refused(vec!["KiroCrew"], vec![])); // no Info.plist
+        assert!(refused(vec![], vec!["Info.plist"]));
+        // Windows rule is untouched: a *kiro*.exe still vouches, uninstallers do not.
+        let w = |files: Vec<&'static str>| {
+            let q = Mock { files, ..Mock::new("S", Ok(vec![l(5, "S", BUNDLED)])) };
+            verify_gateway_with(&q, 5476, &desktop(), true).is_ok()
+        };
+        assert!(w(vec!["Kiro Crew.exe"]));
+        assert!(!w(vec!["Uninstall Kiro Crew.exe", "KiroCrew"]));
+    }
+
+    // F1: the process name is chosen by the listener; only the column
+    // position and a single `:<pid>` token are trusted.
+    fn row(local: &str, proc_field: &str) -> String {
+        format!("tcp4 0 0 {local} *.* LISTEN 0 0 131072 131072 {proc_field} 00100 00000006\n")
+    }
+
+    #[test]
+    fn netstat_name_cannot_fake_the_pid() {
+        // The review's attack: real PID 666, name pretends 812.
+        assert!(netstat::listener_pids(&row("*.5476", "evil x:812 y:666"), 5476).is_err());
+        assert!(netstat::listener_pids(&row("127.0.0.1.5476", "a:812 b:666"), 5476).is_err());
+        // Several fake tokens, and the fake one last.
+        assert!(netstat::listener_pids(&row("*.5476", "x:1 y:2 z:3"), 5476).is_err());
+        // The only `:<digits>` token is not the last one of the field.
+        assert!(netstat::listener_pids(&row("*.5476", "x:812 y"), 5476).is_err());
+        // Name pretending to be the state/options columns: positions still hold.
+        assert_eq!(netstat::listener_pids(&row("*.5476", "00100 00000006 evil:666"), 5476), Ok(vec![666]));
+    }
+
+    #[test]
+    fn netstat_names_with_spaces_and_colons() {
+        for (name, pid) in [("Google Chrome H:812", 812), ("a b c:7", 7), ("foo:bar:12", 12), ("py thon3.12:73375", 73375)] {
+            assert_eq!(netstat::listener_pids(&row("*.5476", name), 5476), Ok(vec![pid]), "{name}");
+        }
+        // Name ending in a colon with no digits: no pid.
+        assert!(netstat::listener_pids(&row("*.5476", "name:"), 5476).is_err());
+        assert!(netstat::listener_pids(&row("*.5476", "name:12x"), 5476).is_err());
+    }
+
+    #[test]
+    fn netstat_multiple_none_and_ip_families() {
+        // None: no matching row.
+        assert_eq!(netstat::listener_pids("", 5476), Ok(vec![]));
+        assert_eq!(netstat::listener_pids(&row("127.0.0.1.5477", "x:1"), 5476), Ok(vec![]));
+        // Several rows (IPv4 loopback, IPv4 wildcard, IPv6 loopback, v4-mapped), same PID listed once.
+        let text = row("127.0.0.1.5476", "python3.12:10")
+            + &row("*.5476", "python3.12:10")
+            + &row("::1.5476", "python3.12:10").replace("tcp4", "tcp6")
+            + &row("::ffff:127.0.0.1.5476", "other:11").replace("tcp4", "tcp46");
+        assert_eq!(netstat::listener_pids(&text, 5476), Ok(vec![10, 11]));
+        // One bad row among good ones fails the whole scan.
+        let bad = row("127.0.0.1.5476", "python3.12:10") + &row("*.5476", "evil x:812 y:666");
+        assert!(netstat::listener_pids(&bad, 5476).is_err());
+        // Pid 0, a missing process field and a missing state/options tail are refused.
+        assert!(netstat::listener_pids(&row("*.5476", "kernel_task:0"), 5476).is_err());
+        let no_tail = "tcp4 0 0 *.5476 *.* LISTEN 0 0 131072 131072 python3.12:10\n";
+        assert!(netstat::listener_pids(no_tail, 5476).is_err());
+        let wrong_tail = "tcp4 0 0 *.5476 *.* LISTEN 0 0 131072 131072 python3.12:10 zzz 0\n";
+        assert!(netstat::listener_pids(wrong_tail, 5476).is_err());
+        // Non-numeric byte columns shift the layout: refused.
+        let shifted = "tcp4 0 0 *.5476 *.* LISTEN 0 0 131072 x python3.12:10 00100 00000006\n";
+        assert!(netstat::listener_pids(shifted, 5476).is_err());
+    }
+
+    // F7
+    #[cfg(unix)]
+    #[test]
+    fn command_timeout_fails_closed() {
+        use std::process::Command;
+        use std::time::{Duration, Instant};
+        let t = Instant::now();
+        let mut hang = Command::new("sleep");
+        hang.arg("5");
+        let err = netstat::run_with_timeout(hang, Duration::from_millis(200)).unwrap_err();
+        assert!(err.contains("timed out"), "{err}");
+        assert!(t.elapsed() < Duration::from_secs(3));
+        let mut ok = Command::new("echo");
+        ok.arg("hi");
+        assert_eq!(netstat::run_with_timeout(ok, Duration::from_secs(5)), Ok(b"hi\n".to_vec()));
+        assert!(netstat::run_with_timeout(Command::new("false"), Duration::from_secs(5)).is_err());
+        assert!(netstat::run_with_timeout(Command::new("/nonexistent/netstat"), Duration::from_secs(5)).is_err());
+    }
+
+    #[test]
+    fn scan_cache_reuses_only_fresh_same_port_successes() {
+        use std::cell::Cell;
+        use std::time::{Duration, Instant};
+        let cache: netstat::ScanCache<u32> = netstat::ScanCache::new();
+        let calls = Cell::new(0);
+        let ttl = Duration::from_secs(1);
+        let t0 = Instant::now();
+        let scan = |v: u32| {
+            calls.set(calls.get() + 1);
+            Ok(v)
+        };
+        assert_eq!(cache.get_or_scan(1, t0, ttl, || scan(10)), Ok(10));
+        assert_eq!(cache.get_or_scan(1, t0 + Duration::from_millis(500), ttl, || scan(11)), Ok(10)); // fresh: reused
+        assert_eq!(calls.get(), 1);
+        assert_eq!(cache.get_or_scan(2, t0 + Duration::from_millis(600), ttl, || scan(20)), Ok(20)); // other port
+        assert_eq!(cache.get_or_scan(2, t0 + Duration::from_secs(2), ttl, || scan(21)), Ok(21)); // expired
+        // A failed scan is returned and nothing stale is served afterwards.
+        let t = t0 + Duration::from_secs(10);
+        assert_eq!(cache.get_or_scan(2, t, ttl, || Err("boom".into())), Err("boom".into()));
+        assert_eq!(cache.get_or_scan(2, t, ttl, || scan(22)), Ok(22));
     }
 }

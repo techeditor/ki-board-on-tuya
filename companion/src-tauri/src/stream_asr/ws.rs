@@ -145,7 +145,7 @@ fn connect(request: &Request) -> Result<(Box<dyn Stream>, TcpStream), AsrError> 
     if !tls {
         return Ok((Box::new(tcp), control));
     }
-    #[cfg(target_os = "windows")]
+    #[cfg(any(target_os = "windows", target_os = "macos"))]
     {
         let connector = native_tls::TlsConnector::new()
             .map_err(|e| AsrError::new(AsrErrorKind::Network, format!("TLS setup: {e}")))?;
@@ -154,10 +154,10 @@ fn connect(request: &Request) -> Result<(Box<dyn Stream>, TcpStream), AsrError> 
             .map_err(|e| AsrError::new(AsrErrorKind::Network, format!("TLS {host}: {e}")))?;
         Ok((Box::new(stream), control))
     }
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
     {
         let _ = control;
-        Err(AsrError::new(AsrErrorKind::Network, "TLS is only built for Windows"))
+        Err(AsrError::new(AsrErrorKind::Network, "TLS is only built for Windows and macOS"))
     }
 }
 

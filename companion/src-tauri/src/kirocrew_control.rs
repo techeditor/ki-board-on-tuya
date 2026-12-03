@@ -12,13 +12,18 @@
 //!   bar / named chords. It
 //!   reuses the raw `SendInput` pattern from [`crate::inject`] (no new crate).
 //!   On non-Windows hosts a stub compiles and returns `Err` / no-ops so the
-//!   Linux CI build and the pure router tests below still work.
+//!   Linux CI build and the pure router tests below still work. On macOS the
+//!   same interface is backed by CGEvent (see [`mac_keys`] for the key table
+//!   and `macos_impl`): it needs the Accessibility permission, finds the Crew
+//!   app by bundle id and install path, and posts keys only to that process.
 //!
 //! * [`ControlRouter`] / [`route_input`] — a **pure**, IO-free mapping from a
 //!   decoded board [`Inbound`] event to a [`ControlAction`]. Table-driven and
 //!   unit-tested on Linux (the tests at the bottom run in `cargo test`).
 
 use crate::protocol::{Inbound, KeyAction};
+
+pub mod mac_keys;
 
 // ───────────────────────────── Chord ─────────────────────────────
 
@@ -842,7 +847,16 @@ mod windows_impl {
         }
 
         pub fn chord(&mut self, keys: Chord) -> Result<(), String> {
-            self.focus()?;
+            // A repeated chord (EC11 detents) skips the window search, thread
+            // attach and 40 ms settle when the window verified by the previous
+            // focus is still the foreground window. The CP-03 check holds: keys
+            // go only to that verified window. The instance switch always
+            // refocuses (it needs the settle below).
+            let still_front = !matches!(keys, Chord::SwitchInstance(_))
+                && self.hwnd.is_some_and(|h| unsafe { GetForegroundWindow() } == h);
+            if !still_front {
+                self.focus()?;
+            }
             if matches!(keys, Chord::SwitchInstance(_)) {
                 // FR-05: the instance switch re-renders the whole dashboard;
                 // give the freshly focused window time to take keyboard input
@@ -869,9 +883,250 @@ mod windows_impl {
     }
 }
 
-// ============================ Non-Windows ============================
+// ============================== macOS ==============================
 
-#[cfg(not(windows))]
+/// CGEvent backend. Fails closed: with Accessibility off, no verified Crew
+/// app, or the Crew app not frontmost, nothing is posted. Text that is typed
+/// is never logged or put in an error message.
+#[cfg(target_os = "macos")]
+mod macos_impl {
+    use super::mac_keys::{
+        self, is_allowed_crew_app_path, KeyTap, ALLOWED_CREW_BUNDLE_IDS, ERR_ACCESSIBILITY,
+    };
+    use super::{Chord, INSTANCE_SWITCH_SETTLE_MS};
+    use core_foundation::base::TCFType;
+    use core_foundation::boolean::CFBoolean;
+    use core_foundation::dictionary::CFDictionary;
+    use core_foundation::string::CFString;
+    use core_graphics::event::{CGEvent, CGEventFlags};
+    use core_graphics::event_source::{CGEventSource, CGEventSourceStateID};
+    use objc2_app_kit::{NSApplicationActivationOptions, NSRunningApplication, NSWorkspace};
+    use objc2_foundation::NSString;
+    use std::time::{Duration, Instant};
+
+    /// Post keys to the verified Crew process only (`CGEventPostToPid`), so a
+    /// focus change in the middle of a sequence cannot send them elsewhere.
+    /// shortcut: if Electron ignores pid-targeted events on a real Mac, switch
+    /// this to the HID tap (`CGEvent::post(CGEventTapLocation::HID)`); the
+    /// frontmost check before every post then is the only guard.
+    const POST_TO_PID: bool = true;
+
+    /// How long to wait for the Crew app to become frontmost (plan §3.2).
+    const FRONTMOST_WAIT: Duration = Duration::from_millis(300);
+
+    #[link(name = "ApplicationServices", kind = "framework")]
+    extern "C" {
+        fn AXIsProcessTrusted() -> u8;
+        fn AXIsProcessTrustedWithOptions(options: core_foundation::dictionary::CFDictionaryRef) -> u8;
+    }
+
+    /// Whether this process may post events (System Settings > Privacy &
+    /// Security > Accessibility).
+    pub fn accessibility_trusted() -> bool {
+        unsafe { AXIsProcessTrusted() != 0 }
+    }
+
+    /// Ask macOS to show its Accessibility prompt (once per build signature),
+    /// then report the current state.
+    pub fn request_accessibility() -> bool {
+        let key = CFString::new("AXTrustedCheckOptionPrompt");
+        let opts = CFDictionary::from_CFType_pairs(&[(key.as_CFType(), CFBoolean::true_value().as_CFType())]);
+        unsafe { AXIsProcessTrustedWithOptions(opts.as_concrete_TypeRef()) != 0 }
+    }
+
+    /// Pid of the installed, running Kiro Crew app, or `None`. A process with
+    /// the right bundle id but a bundle outside `/Applications` or
+    /// `~/Applications` is ignored.
+    fn find_crew_pid() -> Option<i32> {
+        let home = std::env::var("HOME").ok();
+        for id in ALLOWED_CREW_BUNDLE_IDS {
+            let apps = NSRunningApplication::runningApplicationsWithBundleIdentifier(&NSString::from_str(id));
+            for app in apps.iter() {
+                if app.isTerminated() {
+                    continue;
+                }
+                let Some(path) = app.bundleURL().and_then(|u| u.path()) else { continue };
+                let Ok(real) = std::fs::canonicalize(path.to_string()) else { continue };
+                if is_allowed_crew_app_path(&real.to_string_lossy(), home.as_deref()) {
+                    return Some(app.processIdentifier());
+                }
+            }
+        }
+        None
+    }
+
+    fn frontmost_pid() -> Option<i32> {
+        NSWorkspace::sharedWorkspace().frontmostApplication().map(|a| a.processIdentifier())
+    }
+
+    fn wait_frontmost(pid: i32) -> bool {
+        let start = Instant::now();
+        loop {
+            if frontmost_pid() == Some(pid) {
+                return true;
+            }
+            if start.elapsed() >= FRONTMOST_WAIT {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    /// Bring the app with `pid` to the front: `activate`, then LaunchServices
+    /// (`open -b`, fixed bundle id) as a fallback for macOS 14+ cooperative
+    /// activation. Success is judged by the frontmost check, not by either call.
+    #[allow(deprecated)]
+    fn activate(pid: i32) -> bool {
+        if let Some(app) = NSRunningApplication::runningApplicationWithProcessIdentifier(pid) {
+            let _ = app.activateWithOptions(NSApplicationActivationOptions::ActivateAllWindows);
+            if wait_frontmost(pid) {
+                return true;
+            }
+        }
+        for id in ALLOWED_CREW_BUNDLE_IDS {
+            let _ = std::process::Command::new("/usr/bin/open").args(["-b", id]).status();
+        }
+        wait_frontmost(pid)
+    }
+
+    fn event_source() -> Result<CGEventSource, String> {
+        CGEventSource::new(CGEventSourceStateID::HIDSystemState)
+            .map_err(|_| "control: could not create the key event source (nothing injected)".to_string())
+    }
+
+    fn post(ev: &CGEvent, pid: i32) {
+        if POST_TO_PID {
+            ev.post_to_pid(pid);
+        } else {
+            ev.post(core_graphics::event::CGEventTapLocation::HID);
+        }
+    }
+
+    /// The Crew app must still be frontmost and Accessibility still on, right
+    /// before every post (CP-03).
+    fn guard(pid: i32) -> Result<(), String> {
+        if !accessibility_trusted() {
+            return Err(ERR_ACCESSIBILITY.to_string());
+        }
+        if frontmost_pid() != Some(pid) {
+            return Err("control: Kiro Crew window lost focus (nothing injected)".to_string());
+        }
+        Ok(())
+    }
+
+    fn post_tap(pid: i32, t: KeyTap) -> Result<(), String> {
+        guard(pid)?;
+        for down in [true, false] {
+            let ev = CGEvent::new_keyboard_event(event_source()?, t.code, down)
+                .map_err(|_| "control: could not create a key event (nothing injected)".to_string())?;
+            // Explicit flags (also 0) so a modifier the user is physically
+            // holding does not leak into the shortcut.
+            ev.set_flags(CGEventFlags::from_bits_truncate(t.flags));
+            post(&ev, pid);
+        }
+        Ok(())
+    }
+
+    fn post_text(pid: i32, text: &str) -> Result<(), String> {
+        for chunk in mac_keys::text_chunks(text)? {
+            guard(pid)?;
+            for down in [true, false] {
+                let ev = CGEvent::new_keyboard_event(event_source()?, 0, down)
+                    .map_err(|_| "control: could not create a key event (nothing injected)".to_string())?;
+                ev.set_flags(CGEventFlags::from_bits_truncate(0));
+                ev.set_string_from_utf16_unchecked(&chunk);
+                post(&ev, pid);
+            }
+        }
+        Ok(())
+    }
+
+    /// macOS controller: verifies the Crew app, brings it to the front, posts.
+    pub struct MacController {
+        pid: Option<i32>,
+    }
+
+    impl MacController {
+        /// The title is a Windows concept; the app is found by bundle id.
+        pub fn new(_title_match: Option<String>) -> Self {
+            Self { pid: None }
+        }
+
+        pub fn set_title_match(&mut self, _title: String) {
+            self.pid = None;
+        }
+
+        pub fn focus(&mut self) -> Result<(), String> {
+            // Accessibility first: without it nothing is posted, so do not
+            // change the user's frontmost app either.
+            if !accessibility_trusted() {
+                self.pid = None;
+                return Err(ERR_ACCESSIBILITY.to_string());
+            }
+            self.bring_to_front()
+        }
+
+        pub fn bring_to_front(&mut self) -> Result<(), String> {
+            self.pid = None;
+            let pid = find_crew_pid().ok_or_else(|| {
+                "control: Kiro Crew window not found (is the desktop app running from /Applications?) (nothing injected)".to_string()
+            })?;
+            if !activate(pid) {
+                return Err("control: Kiro Crew window did not take focus (nothing injected)".to_string());
+            }
+            self.pid = Some(pid);
+            Ok(())
+        }
+
+        fn pid(&self) -> Result<i32, String> {
+            self.pid.ok_or_else(|| "control: Kiro Crew window not resolved (nothing injected)".to_string())
+        }
+
+        pub fn send_text(&mut self, text: &str) -> Result<(), String> {
+            self.focus()?;
+            post_text(self.pid()?, text)
+        }
+
+        pub fn command_bar(&mut self, cmd: &str) -> Result<(), String> {
+            self.focus()?;
+            let pid = self.pid()?;
+            // Validate the text before the bar opens, so a bad string does not
+            // leave an empty command bar behind.
+            mac_keys::text_chunks(cmd)?;
+            post_tap(pid, mac_keys::command_bar_open())?;
+            post_text(pid, cmd)?;
+            for t in mac_keys::chord_taps(Chord::Enter)? {
+                post_tap(pid, t)?;
+            }
+            Ok(())
+        }
+
+        /// Focus, then type. No Alt+Enter: it submits in Kiro Crew (see the
+        /// Windows controller); the user submits with K6.
+        pub fn compose(&mut self, text: &str) -> Result<(), String> {
+            self.focus()?;
+            post_text(self.pid()?, text)
+        }
+
+        pub fn chord(&mut self, keys: Chord) -> Result<(), String> {
+            let taps = mac_keys::chord_taps(keys)?; // range errors before any focus change
+            self.focus()?;
+            let pid = self.pid()?;
+            if matches!(keys, Chord::SwitchInstance(_)) {
+                // FR-05: the instance switch re-renders the dashboard.
+                std::thread::sleep(Duration::from_millis(INSTANCE_SWITCH_SETTLE_MS));
+            }
+            for t in taps {
+                post_tap(pid, t)?;
+            }
+            Ok(())
+        }
+    }
+}
+
+// ============================ Other hosts ============================
+
+#[cfg(not(any(windows, target_os = "macos")))]
 mod stub_impl {
     use super::Chord;
 
@@ -879,10 +1134,6 @@ mod stub_impl {
     /// Ok (so router logic can be exercised end to end without a real window);
     /// the injecting methods return `Err` — there is no window system to drive.
     ///
-    /// macOS (feat/macos-companion branch) implements this same interface:
-    /// `focus` activates the Crew app (`NSRunningApplication.activate`) and
-    /// verifies it is frontmost; `chord(SwitchInstance(n))` waits
-    /// `INSTANCE_SWITCH_SETTLE_MS` after focus before injecting Cmd+N.
     pub struct StubController {
         #[allow(dead_code)]
         title_match: String,
@@ -927,8 +1178,58 @@ mod stub_impl {
 
 #[cfg(windows)]
 type Backend = windows_impl::WinController;
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
+type Backend = macos_impl::MacController;
+#[cfg(not(any(windows, target_os = "macos")))]
 type Backend = stub_impl::StubController;
+
+/// Accessibility permission state for the UI: `granted`, `denied`, or
+/// `not_applicable` (Windows and other hosts need no such permission).
+pub fn accessibility_state() -> &'static str {
+    #[cfg(target_os = "macos")]
+    {
+        if macos_impl::accessibility_trusted() { "granted" } else { "denied" }
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        "not_applicable"
+    }
+}
+
+/// Show the system Accessibility prompt (macOS) and return the new state.
+/// The prompt appears once per code signature; afterwards the user toggles
+/// it in System Settings (see [`open_accessibility_settings`]).
+pub fn request_accessibility() -> &'static str {
+    #[cfg(target_os = "macos")]
+    {
+        if macos_impl::request_accessibility() { "granted" } else { "denied" }
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        "not_applicable"
+    }
+}
+
+/// Fixed System Settings URL for the Accessibility pane. No part of it comes
+/// from the UI.
+pub const ACCESSIBILITY_SETTINGS_URL: &str =
+    "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility";
+
+/// Open the Accessibility pane of System Settings (macOS only).
+pub fn open_accessibility_settings() -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    {
+        std::process::Command::new("/usr/bin/open")
+            .arg(ACCESSIBILITY_SETTINGS_URL)
+            .status()
+            .map_err(|e| format!("could not open System Settings: {e}"))
+            .and_then(|s| if s.success() { Ok(()) } else { Err("could not open System Settings".to_string()) })
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        Err("not applicable on this system".to_string())
+    }
+}
 
 /// The FP-4b controller: focus a local Kiro Crew window and inject text / the
 /// command bar / chords. Windows-backed for real; a compiling no-op/Err stub
@@ -997,6 +1298,34 @@ impl KiroCrewController {
             ControlAction::None => Ok(()),
         }
     }
+}
+
+/// Fold the encoder frames that queued up behind `first` into one net detent
+/// count. `next` yields the next queued item without blocking; `detents` says
+/// whether an item is an encoder frame. The first non-encoder item stops the
+/// fold and is stored in `held`, so frame order against keys is kept. Returns
+/// the net detents (opposite turns cancel) and how many frames were merged
+/// beyond the first.
+pub fn coalesce_detents<T>(
+    first: i32,
+    mut next: impl FnMut() -> Option<T>,
+    detents: impl Fn(&T) -> Option<i32>,
+    held: &mut Option<T>,
+) -> (i32, u32) {
+    let (mut net, mut merged) = (first, 0);
+    while let Some(item) = next() {
+        match detents(&item) {
+            Some(d) => {
+                net = net.saturating_add(d);
+                merged += 1;
+            }
+            None => {
+                *held = Some(item);
+                break;
+            }
+        }
+    }
+    (net, merged)
 }
 
 // ──────────────────────────── Tests (Linux) ────────────────────────────
@@ -1395,6 +1724,32 @@ mod tests {
     }
 
     #[test]
+    fn coalesce_folds_same_direction_and_cancels_opposite() {
+        // None = a key frame; Some(d) = an encoder frame.
+        let fold = |first: i32, queue: &[Option<i32>]| {
+            let mut it = queue.iter().copied();
+            let mut held = None;
+            let r = coalesce_detents(first, || it.next(), |x: &Option<i32>| *x, &mut held);
+            (r, held)
+        };
+        assert_eq!(fold(1, &[Some(1), Some(1)]), ((3, 2), None));
+        assert_eq!(fold(-1, &[Some(1), Some(-1), Some(-1)]), ((-2, 3), None));
+        assert_eq!(fold(1, &[Some(-1)]), ((0, 1), None));
+        assert_eq!(fold(1, &[]), ((1, 0), None));
+    }
+
+    #[test]
+    fn coalesce_stops_at_a_key_frame_and_keeps_it() {
+        let queue = [Some(1), None, Some(1)];
+        let mut it = queue.iter().copied();
+        let mut held = None;
+        let r = coalesce_detents(1, || it.next(), |x: &Option<i32>| *x, &mut held);
+        assert_eq!(r, (2, 1));
+        assert_eq!(held, Some(None)); // the key frame, still ahead of the later turn
+        assert_eq!(it.next(), Some(Some(1))); // not consumed
+    }
+
+    #[test]
     fn encoder_zero_detents_is_none() {
         let ctx = ControlCtx::default();
         assert_eq!(route_input(&encoder(0), &ctx), ControlAction::None);
@@ -1471,9 +1826,27 @@ mod tests {
         assert_eq!(router.route(&key("k1", KeyAction::Down)), ControlAction::None);
     }
 
+    // ── macOS permission helpers (host-independent parts) ──────
+
+    #[test]
+    fn accessibility_settings_url_is_fixed_to_the_accessibility_pane() {
+        assert_eq!(
+            ACCESSIBILITY_SETTINGS_URL,
+            "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"
+        );
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn accessibility_is_not_applicable_off_macos() {
+        assert_eq!(accessibility_state(), "not_applicable");
+        assert_eq!(request_accessibility(), "not_applicable");
+        assert!(open_accessibility_settings().is_err());
+    }
+
     // ── Stub controller behaviour on non-Windows ───────────────
 
-    #[cfg(not(windows))]
+    #[cfg(not(any(windows, target_os = "macos")))]
     #[test]
     fn stub_controller_focus_ok_inject_err() {
         let mut c = KiroCrewController::new(None);

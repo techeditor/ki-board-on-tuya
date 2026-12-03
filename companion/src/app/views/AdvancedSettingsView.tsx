@@ -7,10 +7,26 @@ import { useState } from "react";
 import { Card, StateBadge } from "../../ui/primitives";
 import { BlePairingCard, CredentialsCard } from "../../ui/BoardStatusCards";
 import { FirmwareUpdateCard } from "../../ui/FirmwareUpdateCard";
-import { showUnbind } from "../deviceInfo";
+import { pidSourceText, showUnbind } from "../deviceInfo";
 import type { Model } from "../useCompanion";
 
-export function AdvancedSettingsView({ m }: { m: Model }) {
+const LIC_STATES = ["written_reboot_required", "written", "rejected", "failed", "read"];
+const LIC_SOURCES = ["flashed", "compile_time", "missing", "disabled", "unavailable"];
+const PID_REASONS = ["exists", "invalid", "storage", "source"];
+
+/** User-facing text for a license_status / pid_status value; unknown values (and the local
+ * "Writing..." texts) pass through unchanged. The raw value goes to a tooltip for troubleshooting. */
+function licText(t: (k: string) => string, raw: string): string {
+  return LIC_STATES.includes(raw) ? t(`conn.lic.st.${raw}`) : raw;
+}
+function pidText(t: (k: string) => string, raw: string): string {
+  if (raw === "written_reboot_required") return t("conn.pid.st.written_reboot_required");
+  const m = /^rejected · (.*)$/.exec(raw);
+  if (!m) return raw;
+  return t(`conn.pid.st.rejected.${PID_REASONS.includes(m[1]) ? m[1] : "other"}`);
+}
+
+export function AdvancedSettingsView({ m, onOpenConnection }: { m: Model; onOpenConnection?: () => void }) {
   const t = m.t;
   const status = m.status;
   const [confirmUnbind, setConfirmUnbind] = useState(false);
@@ -18,12 +34,15 @@ export function AdvancedSettingsView({ m }: { m: Model }) {
   // Pairing window on the Connection page does the pairing). Unknown state keeps it.
   const unbindShown = showUnbind(status.device_connected, m.board.deviceInfo);
   const confirmingUnbind = confirmUnbind && unbindShown;
+  // A write that waits for the restart is not in effect yet: the badge already says so, no source line.
+  const pidSource =
+    m.deviceSettings.pid === "pending" ? null : pidSourceText(t, m.deviceSettings.pid_source ?? m.board.deviceInfo?.pid_source);
   const provLocked = !m.usbOk || !m.provWindowOpen;
 
   return (
     <div className="kc-stack">
       <CredentialsCard status={m.board} />
-      <BlePairingCard status={m.board} usbConnected={m.usbOk} />
+      <BlePairingCard status={m.board} usbConnected={m.usbOk} onOpenConnection={onOpenConnection} />
 
       <Card title={t("conn.lic.title")} info="help.conn.lic">
         <div className="kc-field" style={{ marginTop: 0 }}>
@@ -51,7 +70,12 @@ export function AdvancedSettingsView({ m }: { m: Model }) {
             </>
           )}
         </div>
-        {m.pidStatus && <div className="kc-muted kc-note">PID · {m.pidStatus}</div>}
+        {pidSource && (
+          <div className="kc-muted kc-note" title={pidSource.raw}>
+            {t("conn.pid.label")} · {pidSource.text}
+          </div>
+        )}
+        {m.pidStatus && <div className="kc-muted kc-note" title={m.pidStatus}>PID · {pidText(t, m.pidStatus)}</div>}
         <div className="kc-field">
           <input placeholder={t("conn.lic.uuid")} value={m.licUuid} disabled={provLocked || m.licBusy} onChange={(e) => m.setLicUuid(e.target.value)} style={{ flex: 1 }} />
         </div>
@@ -60,12 +84,13 @@ export function AdvancedSettingsView({ m }: { m: Model }) {
         </div>
         <div className="kc-field">
           <button type="button" className="kc-btn" disabled={provLocked || m.licBusy} onClick={() => m.runAction(m.sendLicense)}>{t("conn.lic.write")}</button>
-          <button type="button" className="kc-btn ghost" disabled={provLocked || m.licBusy} onClick={() => m.runAction(m.readLicense)}>{t("conn.lic.read")}</button>
+          <button type="button" className="kc-btn ghost" disabled={provLocked || m.licBusy} title={t("conn.lic.st.readNoReply")} onClick={() => m.runAction(m.readLicense)}>{t("conn.lic.read")}</button>
         </div>
-        <div className="kc-field"><span>{t("conn.lic.state")}</span><strong>{m.licStatus || t("conn.lic.notWritten")}</strong></div>
+        <div className="kc-field"><span>{t("conn.lic.state")}</span><strong title={m.licStatus ? `${t("conn.lic.detail")}${m.licStatus}` : undefined}>{m.licStatus ? licText(t, m.licStatus) : t("conn.lic.notWritten")}</strong></div>
         {m.licInfo && (
           <div className="kc-muted kc-note">
-            {t("conn.lic.source")} <code>{m.licInfo.source}</code> · UUID <code>{m.licInfo.uuid || "--"}</code> · AuthKey{" "}
+            {t("conn.lic.source")}{" "}
+            <span title={`${t("conn.lic.detail")}${m.licInfo.source}`}>{LIC_SOURCES.includes(m.licInfo.source) ? t(`conn.lic.src.${m.licInfo.source}`) : m.licInfo.source}</span> · UUID <code>{m.licInfo.uuid || "--"}</code> · AuthKey{" "}
             <code>{m.licInfo.authkey_tail ? `****${m.licInfo.authkey_tail}` : "--"}</code>
           </div>
         )}

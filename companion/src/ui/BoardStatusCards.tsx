@@ -7,6 +7,7 @@
  * and the cards show status only. */
 import { useEffect, useState, type ReactNode } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import { localizeError } from "../app/errorCodes";
 import { useI18n } from "../i18n";
 import { Card, InfoTip, StateBadge } from "./primitives";
 import { provReasonKey, provRemainingS, type BoardStatus } from "./boardStatus";
@@ -24,7 +25,7 @@ export function PairingWindowCard({ status, usbConnected }: { status: BoardStatu
   const rejected = status.rejection.seq > 0 && status.rejection.reason !== "confirm_on_device";
   const ask = () => {
     setError("");
-    invoke("keyboard_open_pairing").catch((e) => setError(String(e)));
+    invoke("keyboard_open_pairing").catch((e) => setError(localizeError(String(e), t)));
   };
   return (
     <Card title={t("conn.pairing.title")} info="help.conn.pairing">
@@ -81,14 +82,22 @@ export function CredentialsCard({ status }: { status: BoardStatus }) {
  * this card shows just its id. Forget removes this PC's copy; the keyboard's
  * copy is cleared on the device (Settings → Device info, K1 twice) or by a
  * USB ble_unpair request the keyboard confirms with K6. */
-export function BlePairingCard({ status, usbConnected }: { status: BoardStatus; usbConnected: boolean }) {
+export function BlePairingCard({
+  status,
+  usbConnected,
+  onOpenConnection,
+}: {
+  status: BoardStatus;
+  usbConnected: boolean;
+  onOpenConnection?: () => void;
+}) {
   const { t } = useI18n();
   const [error, setError] = useState("");
   const canPair = usbConnected && provRemainingS(status) > 0;
   const keyboardPaired = status.keyboard?.ble_paired;
   const run = (cmd: "ble_pair" | "ble_forget" | "keyboard_ble_unpair") => {
     setError("");
-    invoke(cmd).catch((e) => setError(String(e)));
+    invoke(cmd).catch((e) => setError(localizeError(String(e), t)));
   };
   return (
     <Card title={t("conn.ble.title")} info="help.conn.ble">
@@ -108,7 +117,19 @@ export function BlePairingCard({ status, usbConnected }: { status: BoardStatus; 
           </StateBadge>
         </div>
       )}
-      {!canPair && <div className="kc-muted kc-note">{t("conn.ble.how")}</div>}
+      {!canPair && (
+        <div className="kc-muted kc-note">
+          {t("conn.ble.how")}
+          {onOpenConnection && (
+            <>
+              {" "}
+              <button type="button" className="kc-btn ghost" onClick={onOpenConnection}>
+                {t("conn.ble.openConnection")}
+              </button>
+            </>
+          )}
+        </div>
+      )}
       <div className="kc-field">
         <button type="button" className="kc-btn" disabled={!canPair} onClick={() => run("ble_pair")}>
           {status.blePairing.paired ? t("conn.ble.repair") : t("conn.ble.pair")}
@@ -164,7 +185,7 @@ export function SavedWifiCard({ status, usbConnected }: { status: BoardStatus; u
   const run = (cmd: "wifi_saved_forget" | "wifi_saved_clear", args?: { ssid: string }) => {
     setError("");
     setArmed("");
-    invoke(cmd, args).catch((e) => setError(String(e)));
+    invoke(cmd, args).catch((e) => setError(localizeError(String(e), t)));
   };
   const entries = list?.entries ?? [];
   return (
@@ -239,7 +260,7 @@ export function KeyboardSettingsCard({ status }: { status: BoardStatus }) {
   const kb = status.keyboard;
   const send = (update: Record<string, string | number | boolean>) => {
     setError("");
-    invoke("update_device_settings", { update }).catch((e) => setError(String(e)));
+    invoke("update_device_settings", { update }).catch((e) => setError(localizeError(String(e), t)));
   };
   const seg = (on: boolean) => `kc-seg ${on ? "on" : ""}`;
   const chat = status.voiceMode === "chat";

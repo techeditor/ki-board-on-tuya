@@ -69,6 +69,11 @@ bool ak_pid_known(void)
     return ak_pid_state_known(&s_state);
 }
 
+ak_pid_src_t ak_pid_source(void)
+{
+    return s_state.src;
+}
+
 bool ak_pid_pending_restart(void)
 {
     return s_state.pid[0] == '\0' && s_state.pending[0] != '\0';

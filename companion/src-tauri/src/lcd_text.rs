@@ -56,6 +56,7 @@ pub fn tr(en: &'static str, zh: bool) -> &'static str {
         "Model change failed" => "模型切换失败",
         "Crew offline" => "Crew 离线",
         "Crew window not in front" => "Crew 窗口不在前台",
+        "Allow access on Mac" => "请在 Mac 上授权",
         "Approved" => "已批准",
         "Rejected" => "已拒绝",
         "Sent" => "已发送",
@@ -123,7 +124,7 @@ mod tests {
         for en in ["Crew window not in front", "Model list unavailable", "Select a chat first", "Crew identity check failed",
                    "Session list unavailable", "Binding not saved", "Remote chat: status only", "Bound", "Unbound",
                    "No chat selected (K1-K3)", "Chat not bound (Settings)", "Nothing to send", "Crew refused: sign-in",
-                   "Crew not running", "Send failed", "Typing failed"] {
+                   "Crew not running", "Send failed", "Typing failed", "Allow access on Mac"] {
             assert_ne!(tr(en, true), en, "{en} has no Chinese text");
             assert!(tr(en, true).len() <= NOTICE_MAX, "{en}");
         }

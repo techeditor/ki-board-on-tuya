@@ -939,7 +939,9 @@ pub fn slot_display_status(slot: &CrewSlot) -> crate::status_sink::DisplayState 
         // Finished with a reply to read but nothing to act on -> info (blue).
         ("info", compact_text(&slot.last_message, 40))
     } else {
-        ("idle", "ready".to_string())
+        // Idle with nothing to say: no text. The keyboard ignores an empty text,
+        // so an old firmware does not add a "ready" bubble either.
+        ("idle", String::new())
     };
     crate::status_sink::DisplayState {
         agent_name: if slot.agent.trim().is_empty() {
@@ -1234,7 +1236,7 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(slot_display_status(&idle).state, "idle");
-        assert_eq!(slot_display_status(&idle).text, "ready");
+        assert_eq!(slot_display_status(&idle).text, "");
     }
 
     /// Recorded shape of a 0.12.2 `slots` frame (field names from

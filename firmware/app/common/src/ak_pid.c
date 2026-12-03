@@ -69,7 +69,13 @@ ak_pid_src_t ak_pid_state_load(ak_pid_state_t *st, const ak_pid_kv_ops_t *kv, co
     if (kv == NULL || kv->get == NULL || kv->get(AK_PID_KV_KEY, blob, sizeof(blob), &len, kv->ctx) != 0) {
         len = 0U;
     }
-    return ak_pid_resolve(len > 0U ? blob : NULL, len, build, st->pid);
+    st->src = ak_pid_resolve(len > 0U ? blob : NULL, len, build, st->pid);
+    return st->src;
+}
+
+const char *ak_pid_src_str(ak_pid_src_t src)
+{
+    return src == AK_PID_SRC_KV ? "kv" : (src == AK_PID_SRC_BUILD ? "compile_time" : "none");
 }
 
 bool ak_pid_state_known(const ak_pid_state_t *st)

@@ -198,6 +198,11 @@ static bool ak_companion_linked(void)
 
 #if AK_TRANSPORT_UART || AK_TRANSPORT_DUAL
 static uint32_t s_usb_last_rx_ms;
+/* The 7 s silence timeout dropped the link and no bye was seen. The Companion
+ * sends hello only once per connection, so a frame that arrives afterwards
+ * must restore the link (and the capabilities kept below) by itself. */
+static bool s_usb_timed_out;
+static bool s_usb_lost_pc_asr;
 #endif
 
 #if AK_ENABLE_DISPLAY
@@ -294,6 +299,13 @@ static volatile bool       s_asr_result_pending;
 static volatile bool       s_asr_result_is_error;
 static bool                s_lcd_redraw_pending;
 static uint32_t            s_lcd_audio_guard_until_ms;
+/* Set only around the Chat page redraw in ak_chat_poll(): the reply text must
+ * show while the TTS plays, so that one draw skips the audio guard. */
+static bool                s_chat_force_draw;
+static uint32_t            s_chat_last_draw_ms;
+/* While TTS plays, redraw the streamed Chat text at most this often, to keep
+ * the panel DMA load (the reason for the audio guard) low. */
+#define AK_CHAT_LIVE_REDRAW_MS 300U
 
 static ak_settings_model_t s_settings;
 static bool                s_settings_active;
@@ -317,6 +329,7 @@ static char          s_dictated[ASR_TRANSCRIPT_MAX]; /* ③ text of a dictated a
 /* Voice input strip (keyboard mode, ak_inputbar.h): the words K6 sends. It lives on the
  * home page in ①; there is no page of its own and no time-out. */
 static char          s_input_text[AK_INPUT_TEXT_MAX + 1U];
+static size_t        s_input_caret; /* byte offset of the caret in s_input_text; 0 when it is empty */
 static ak_scroll_t   s_input_scroll;   /* FR-17: the knob scrolls a text longer than the strip */
 static uint32_t      s_input_since_ms; /* the strip or the PC fill began (light blink phase) */
 /* Per slot A/B/C: the Companion fills the PC input box instead (`bindings` mode_a..c). */
@@ -998,10 +1011,21 @@ static bool ak_input_confirm(void)
     return s_input_text[0] != '\0' || s_pc_fill;
 }
 
-/* The strip text or the PC fill changed: keep the scroll at the end, tell ak_ui. */
+/* The view follows the caret (strip text, caret or PC fill changed). */
+static void ak_input_view_follow(void)
+{
+    uint16_t max_first = ak_inputbar_max_first(s_input_text);
+    uint16_t first     = ak_inputbar_first_for_caret(s_input_text, s_input_caret, s_input_scroll.first);
+    s_input_scroll.max    = max_first;
+    s_input_scroll.first  = first;
+    s_input_scroll.follow = first == max_first;
+    s_input_scroll.news   = false;
+}
+
+/* The strip text or the PC fill changed: the view follows the caret, tell ak_ui. */
 static void ak_input_changed(void)
 {
-    ak_scroll_update(&s_input_scroll, ak_inputbar_max_first(s_input_text));
+    ak_input_view_follow();
     ak_ui_set_bar(&s_ui, ak_input_confirm());
 }
 
@@ -1016,6 +1040,7 @@ static void ak_input_begin(uint32_t now_ms)
 static void ak_input_clear(void)
 {
     s_input_text[0] = '\0';
+    s_input_caret   = 0U;
     s_pc_fill       = false;
     ak_scroll_reset(&s_input_scroll, 0U, true);
     ak_ui_set_bar(&s_ui, false);
@@ -1177,7 +1202,7 @@ static bool ak_answer_voice_route_key(const char *id, ak_input_event_t event)
         s_asr_for_menu = false;
         ak_menu_dictate_cancel(&s_menu);
         ak_ui_dictate_back(&s_ui);
-        ak_status_bar_set(ak_tr(AK_STR_ST_READY), AK_UI_ST_OK);
+        ak_status_bar_set("", AK_UI_ST_OK); /* idle: no standing "ready" */
         ak_ui_sync(now);
         ak_render_status();
     } else if (strcmp(id, "k6") == 0 && ak_ui_state(&s_ui) == AK_UI_CONFIRM) {
@@ -1674,7 +1699,7 @@ static void dispatch_gesture_for_slot(const char *id, ak_gesture_t g)
         uint32_t now = tal_system_get_millisecond();
         if (action == AK_ACTION_CANCEL_CHAR) {
             dispatch_gesture_frame(id, g, "cancel_char");
-            (void)ak_input_pop(s_input_text);
+            (void)ak_input_delete_before(s_input_text, &s_input_caret);
             if (s_pc_fill) {
                 s_pc_fill_until_ms = now + AK_PC_FILL_MS; /* editing the PC box keeps the window */
             }
@@ -1810,10 +1835,12 @@ static void ak_devinfo_snapshot(ak_devinfo_t *d, bool creds)
     if (creds) {
         ak_cred_status_t st = ak_cred_read_status();
         d->pid              = st.pid;
+        d->pid_source       = (uint8_t)ak_pid_source();
         d->uuid             = st.uuid;
         d->authkey          = st.authkey;
     } else {
         d->pid     = prev.pid;
+        d->pid_source = prev.pid_source;
         d->uuid    = prev.uuid;
         d->authkey = prev.authkey;
     }
@@ -1967,6 +1994,7 @@ static void send_device_settings(void)
         .animation       = s_settings.animation,
         .license_present = ak_license_present(), /* cached after the first read (ak_wifi.c) */
         .pid             = ak_pid_pending_restart() ? "pending" : (ak_pid_known() ? "present" : "missing"),
+        .pid_source      = ak_pid_src_str(ak_pid_source()),
 #if AK_TRANSPORT_DUAL || AK_TRANSPORT_BLE_GATT
         .ble_paired = s_ble_key_set,
 #else
@@ -2302,20 +2330,7 @@ static uint16_t s_status_bar_color                       = AK_UI_ST_INFO;
  * design (host tests). Returns s itself when it fits, else buf. */
 static const char *ak_lcd_fit(const char *s, uint16_t max_px, bool ellipsis, char *buf, size_t cap)
 {
-    if (s == NULL || ak_text_width(s) <= max_px || cap < 5U) {
-        return s == NULL ? "" : s;
-    }
-    uint16_t dots = ellipsis ? ak_text_width("...") : 0U;
-    size_t   n    = ak_text_clip(s, max_px > dots ? (uint16_t)(max_px - dots) : 0U);
-    if (n > cap - 4U) {
-        n = cap - 4U;
-        while (n > 0U && ((unsigned char)s[n] & 0xC0U) == 0x80U) {
-            n--;
-        }
-    }
-    memcpy(buf, s, n);
-    memcpy(buf + n, ellipsis ? "..." : "", ellipsis ? 4U : 1U);
-    return buf;
+    return ak_text_fit(s, max_px, ellipsis, buf, cap);
 }
 
 /* Title bar: 22 px, the title left at the margin, `right` (page / queue)
@@ -2481,6 +2496,12 @@ static void ak_status_bar_draw(void)
 static void ak_chat_history_add(ak_session_ui_t *session, const char *text, bool from_agent)
 {
     if (session == NULL || text == NULL || text[0] == '\0') {
+        return;
+    }
+    /* Companion refreshes resend the same agent text: show it once. */
+    if (from_agent && session->history_count > 0U &&
+        ak_text_repeats_last(session->history[session->history_count - 1U],
+                             session->history_from_agent[session->history_count - 1U], text)) {
         return;
     }
     if (session->history_count == LCD_HISTORY_CAPACITY) {
@@ -4741,7 +4762,7 @@ static void ak_menu_draw(void)
         (void)snprintf(line, sizeof(line), "%s%s", mark, text);
         ak_text_utf8_trim(line);
         uint16_t lx = (uint16_t)(x + 3U + tw + LCD_PAD);
-        (void)ak_gfx_text_box(lx, y, LCD_B, ak_lcd_fit(line, (uint16_t)(x + w - LCD_PAD - lx), false, fit, sizeof(fit)),
+        (void)ak_gfx_text_box(lx, y, LCD_B, ak_lcd_fit(line, (uint16_t)(x + w - LCD_PAD - lx), true, fit, sizeof(fit)),
                               hi ? AK_UI_SEL_FG : AK_UI_TEXT, bg); /* the tag carries the role colour */
     }
 
@@ -4797,13 +4818,19 @@ static void ak_confirm_scroll_reset(const char *utf8)
 static bool ak_confirm_scroll(int32_t detents)
 {
     if (ak_ui_state(&s_ui) == AK_UI_STANDBY && s_input_text[0] != '\0' && s_voice_mode != AK_VOICE_MODE_CHAT) {
-        /* The input strip scrolls when its text is longer than the strip shows. */
-        ak_scroll_update(&s_input_scroll, ak_inputbar_max_first(s_input_text));
-        ak_scroll_result_t r = ak_scroll_step(&s_input_scroll, detents);
-        if (r == AK_SCROLL_NONE) {
-            return false;
+        /* The input strip: the rotation moves the caret (nothing reaches the PC);
+         * it stops at both ends. */
+        int      dir   = detents > 0 ? 1 : -1;
+        int32_t  steps = detents > 0 ? detents : -detents;
+        bool     moved = false;
+        for (int32_t i = 0; i < steps; i++) {
+            if (!ak_input_caret_move(s_input_text, &s_input_caret, dir)) {
+                break;
+            }
+            moved = true;
         }
-        if (ak_scroll_feedback(r)) {
+        if (moved) {
+            ak_input_view_follow();
             ak_render_status();
         }
         return true;
@@ -4870,6 +4897,23 @@ static void ak_answer_voice_draw(void)
                 AK_UI_TEXT_DIM);
 }
 
+/* Which PC links the header shows as connected (USB, authenticated BLE). */
+static void ak_header_links(bool *usb, bool *ble)
+{
+    *usb = false;
+    *ble = false;
+#if AK_TRANSPORT_UART || AK_TRANSPORT_DUAL
+    *usb = s_pc_connected;
+#endif
+#if AK_TRANSPORT_BLE_GATT || AK_TRANSPORT_DUAL
+#if AK_TRANSPORT_DUAL
+    *ble = s_ak_ble_active && ak_ble_companion_authed();
+#else
+    *ble = ak_ble_companion_authed();
+#endif
+#endif
+}
+
 /* Render the selected A/B/C session and its independent ten-entry history. */
 static void ak_render_status(void)
 {
@@ -4881,8 +4925,8 @@ static void ak_render_status(void)
         return;
     }
     uint32_t now_ms = tal_system_get_millisecond();
-    if ((int32_t)(s_lcd_audio_guard_until_ms - now_ms) > 0 ||
-        ak_asr_audio_busy()) {
+    if (!s_chat_force_draw &&
+        ((int32_t)(s_lcd_audio_guard_until_ms - now_ms) > 0 || ak_asr_audio_busy())) {
         s_lcd_redraw_pending = true;
         return;
     }
@@ -4958,16 +5002,7 @@ static void ak_render_status(void)
 
     bool usb_connected = false;
     bool ble_connected = false;
-#if AK_TRANSPORT_UART || AK_TRANSPORT_DUAL
-    usb_connected = s_pc_connected;
-#endif
-#if AK_TRANSPORT_BLE_GATT || AK_TRANSPORT_DUAL
-#if AK_TRANSPORT_DUAL
-    ble_connected = s_ak_ble_active && ak_ble_companion_authed();
-#else
-    ble_connected = ak_ble_companion_authed();
-#endif
-#endif
+    ak_header_links(&usb_connected, &ble_connected);
 
     bool companion_connected = usb_connected || ble_connected;
     uint16_t header_color        = companion_connected ? AK_UI_HEADER_BG : AK_UI_HEADER_OFF_BG;
@@ -5011,7 +5046,7 @@ static void ak_render_status(void)
         ak_chat_history_draw(session);
     }
     if (s_input_text[0] != '\0') {
-        ak_inputbar_draw(s_input_text, &s_input_scroll); /* voice input waits above the status bar */
+        ak_inputbar_draw(s_input_text, s_input_caret, &s_input_scroll); /* voice input waits above the status bar */
     }
     ak_status_bar_draw();
     ak_statuslcd_flush();
@@ -5093,7 +5128,7 @@ static void ak_voice_ui_set_state(ak_voice_ui_state_t state)
         break;
     case AK_VOICE_UI_IDLE:
     default:
-        ak_voice_status(ak_tr(AK_STR_ST_READY), AK_UI_ST_OK);
+        ak_voice_status("", AK_UI_ST_OK); /* idle: no standing "ready" */
         break;
     }
     ak_render_status();
@@ -5288,7 +5323,7 @@ static void ak_voice_ui_tick(uint32_t now_ms)
             if (strip) {
                 bool clipped = false;
                 ak_input_begin(now_ms);
-                (void)ak_input_append(s_input_text, s_asr_pending_text, &clipped);
+                (void)ak_input_insert(s_input_text, &s_input_caret, s_asr_pending_text, &clipped);
                 ak_input_changed();
                 ak_voice_status(ak_tr(clipped ? AK_STR_ST_INPUT_FULL : AK_STR_ST_CONFIRM_HINT),
                                   clipped ? AK_UI_ST_WARN : AK_UI_ST_OK);
@@ -5730,7 +5765,21 @@ static void ak_chat_poll(void)
     ak_chat_rebuild_lines();
     ak_chat_scroll_sync(new_turn);
     if (!s_settings_active) {
-        ak_render_status(); /* deferred by the audio guard while TTS plays */
+        /* The text must appear before / while the reply is spoken, so this draw
+         * skips the audio guard. During playback it is rate limited; the last
+         * chunk (reply_done) and a new turn always draw. A skipped draw stays
+         * pending and the next streamed chunk or the end of playback redraws. */
+        uint32_t now_ms = tal_system_get_millisecond();
+        bool     audio  = ak_asr_audio_busy() || (int32_t)(s_lcd_audio_guard_until_ms - now_ms) > 0;
+        if (!audio || new_turn || s_chat_view.reply_done ||
+            (uint32_t)(now_ms - s_chat_last_draw_ms) >= AK_CHAT_LIVE_REDRAW_MS) {
+            s_chat_force_draw   = true;
+            ak_render_status();
+            s_chat_force_draw   = false;
+            s_chat_last_draw_ms = now_ms;
+        } else {
+            s_lcd_redraw_pending = true;
+        }
     }
 #endif
 }
@@ -6470,6 +6519,21 @@ static void on_rx_frame(const char *line, ak_rx_source_t source)
         }
     }
 
+#if AK_TRANSPORT_UART || AK_TRANSPORT_DUAL
+    if (strcmp(type, "hello") == 0 || strcmp(type, "bye") == 0) {
+        s_usb_timed_out = false; /* an explicit greeting or goodbye decides the link */
+    } else if (from_uart && s_usb_timed_out && !s_pc_connected) {
+        /* Frames still arrive over USB after the silence timeout: the cable and
+         * the Companion are fine, so restore the link and what hello announced. */
+        s_usb_timed_out  = false;
+        s_pc_connected   = true;
+        s_pc_asr_results = s_usb_lost_pc_asr;
+        PR_NOTICE("USB companion frames resumed; link restored");
+        ak_transport_feedback(AK_STR_ST_USB_CONNECTED, AK_UI_ST_OK);
+        send_system_info_uart();
+    }
+#endif
+
     if (strcmp(type, "hello") == 0) {
         bool pc_asr = false;
         s_pc_asr_results = ak_json_get_bool(payload, "pc_asr", &pc_asr) == AK_JSON_OK && pc_asr;
@@ -6951,7 +7015,7 @@ static void on_rx_frame(const char *line, ak_rx_source_t source)
             }
             s_pc_fill = false;
             ak_input_begin(now);
-            (void)ak_input_append(s_input_text, text, &clipped);
+            (void)ak_input_insert(s_input_text, &s_input_caret, text, &clipped);
             ak_input_changed();
             ak_leds_activity();
             if (clipped) {
@@ -7482,6 +7546,19 @@ static void user_main(void)
         ak_statuslcd_flush_poll();
         ak_ghost_service(now); /* FR-14: no-op while every ghost rests */
         ak_voice_ui_tick(now);
+        {
+            /* The header icons follow the link state itself: any change of the
+             * USB or BLE flag queues a redraw, whichever code path (or page)
+             * changed it. The edge feedback calls alone missed some. */
+            static int s_links_seen = -1;
+            bool       usb_up, ble_up;
+            ak_header_links(&usb_up, &ble_up);
+            int sig = (usb_up ? 1 : 0) | (ble_up ? 2 : 0);
+            if (sig != s_links_seen) {
+                s_links_seen         = sig;
+                s_lcd_redraw_pending = true;
+            }
+        }
         if (s_lcd_redraw_pending &&
             (int32_t)(s_lcd_audio_guard_until_ms - now) <= 0 &&
             !ak_asr_audio_busy()) {
@@ -7722,6 +7799,8 @@ static void user_main(void)
         if (s_pc_connected &&
             (uint32_t)(now - s_usb_last_rx_ms) >= USB_LINK_TIMEOUT_MS) {
             s_pc_connected = false;
+            s_usb_timed_out   = true;
+            s_usb_lost_pc_asr = s_pc_asr_results;
             s_pc_asr_results = false;
             PR_NOTICE("USB companion timed out; marking link disconnected");
             ak_transport_feedback(AK_STR_ST_USB_TIMEOUT, AK_UI_ST_NOTE);

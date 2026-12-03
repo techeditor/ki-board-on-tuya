@@ -1,0 +1,3 @@
+/* macOS 权限提示（简体中文）。 */
+"NSMicrophoneUsageDescription" = "按住语音键时，Ki-board Companion 会录音，把语音转成文字发给 Kiro Crew。";
+"NSBluetoothAlwaysUsageDescription" = "Ki-board Companion 通过蓝牙连接你的 Ki-board 键盘。";

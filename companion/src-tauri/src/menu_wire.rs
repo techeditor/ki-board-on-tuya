@@ -12,8 +12,15 @@ use crate::protocol::PROTOCOL_VERSION;
 /// Longest line the keyboard accepts, excluding the trailing `\n`.
 pub const MAX_FRAME_BYTES: usize = 511;
 /// Byte caps for display text (the keyboard clips these too).
-pub const LABEL_MAX: usize = 24;
+/// Item label: 64 bytes = 21 CJK or ~38 ASCII characters, a full row at 12 px.
+/// The keyboard shortens what does not fit at the current font size. An older
+/// keyboard clips at 24 bytes ([`LABEL_COMPACT`]) and still works.
+pub const LABEL_MAX: usize = 64;
+pub const LABEL_MID: usize = 40;
+pub const LABEL_COMPACT: usize = 24;
 pub const LABEL_MIN: usize = 12;
+/// ctx kept while a longer label is tried (shrunk below it, the label gives way).
+const CTX_FLOOR: usize = 48;
 pub const TITLE_MAX: usize = 40;
 pub const CTX_MAX: usize = 120;
 pub const QUEUE_MAX: usize = 7;
@@ -258,14 +265,15 @@ fn frame_len(v: &Value) -> usize {
     serde_json::to_vec(v).map(|b| b.len()).unwrap_or(usize::MAX)
 }
 
-/// Shrink `ctx` in 16-byte steps until `fits(ctx)` or it is empty.
-fn shrink_ctx(ctx: &str, fits: impl Fn(&str) -> bool) -> Option<String> {
+/// Shrink `ctx` in 16-byte steps until `fits(ctx)`; None when it still does
+/// not fit at `floor` bytes (0 = down to empty).
+fn shrink_ctx(ctx: &str, floor: usize, fits: impl Fn(&str) -> bool) -> Option<String> {
     let mut cur = ctx.to_string();
     loop {
         if fits(&cur) {
             return Some(cur);
         }
-        if cur.is_empty() {
+        if cur.len() <= floor {
             return None;
         }
         let next = cur.len().saturating_sub(16);
@@ -292,27 +300,38 @@ pub fn encode_menu(spec: &MenuSpec) -> Result<Vec<Value>, MenuEncodeError> {
     if spec.is_direct() {
         let s = &spec.sections[0];
         let page = PageDraft { kind: s.kind, title: &s.title, items: &s.items };
-        for label_max in [LABEL_MAX, LABEL_MIN] {
+        // Longest labels first, keeping some ctx; then the old 24 / 12 bytes
+        // with ctx allowed to shrink to nothing.
+        for (label_max, ctx_floor) in [(LABEL_MAX, CTX_FLOOR), (LABEL_MID, CTX_FLOOR), (LABEL_COMPACT, 0), (LABEL_MIN, 0)] {
             let fits = |c: &str| frame_len(&page_frame(spec, &page, 1, 1, c, label_max)) <= MAX_FRAME_BYTES;
-            if let Some(c) = shrink_ctx(&ctx, fits) {
+            if let Some(c) = shrink_ctx(&ctx, ctx_floor, fits) {
                 return Ok(vec![page_frame(spec, &page, 1, 1, &c, label_max)]);
             }
         }
         return Err(MenuEncodeError::DoesNotFit);
     }
 
-    // Paged: fill each section's pages greedily (<= 6 items, <= 511 bytes).
-    // The pages count is a single digit (<= 8), so measuring with a
-    // placeholder of PAGES_MAX gives the final byte length.
+    // Long labels split a menu into more pages; when that overflows PAGES_MAX
+    // fall back to the old 24-byte labels (what an older keyboard shows anyway).
+    match encode_paged(spec, &ctx, LABEL_MAX) {
+        Err(MenuEncodeError::TooManyPages) => encode_paged(spec, &ctx, LABEL_COMPACT),
+        r => r,
+    }
+}
+
+/// Paged menu: fill each section's pages greedily (<= 4 items, <= 511 bytes).
+/// The pages count is a single digit (<= 12), so measuring with a placeholder
+/// of PAGES_MAX gives the final byte length.
+fn encode_paged(spec: &MenuSpec, ctx: &str, label_max: usize) -> Result<Vec<Value>, MenuEncodeError> {
     let mut drafts: Vec<PageDraft> = Vec::new();
-    let mut ctx_used = ctx.clone();
+    let mut ctx_used = ctx.to_string();
     for s in &spec.sections {
         let mut start = 0;
         while start < s.items.len() {
             let mut end = (start + ITEMS_PER_PAGE_MAX).min(s.items.len());
             loop {
                 let page = PageDraft { kind: s.kind, title: &s.title, items: &s.items[start..end] };
-                let len = frame_len(&page_frame(spec, &page, 1, PAGES_MAX, &ctx_used, LABEL_MAX));
+                let len = frame_len(&page_frame(spec, &page, 1, PAGES_MAX, &ctx_used, label_max));
                 if len <= MAX_FRAME_BYTES {
                     break;
                 }
@@ -321,8 +340,8 @@ pub fn encode_menu(spec: &MenuSpec) -> Result<Vec<Value>, MenuEncodeError> {
                     continue;
                 }
                 // A single item does not fit: shrink the shared ctx line.
-                let fits = |c: &str| frame_len(&page_frame(spec, &page, 1, PAGES_MAX, c, LABEL_MAX)) <= MAX_FRAME_BYTES;
-                ctx_used = shrink_ctx(&ctx_used, fits).ok_or(MenuEncodeError::DoesNotFit)?;
+                let fits = |c: &str| frame_len(&page_frame(spec, &page, 1, PAGES_MAX, c, label_max)) <= MAX_FRAME_BYTES;
+                ctx_used = shrink_ctx(&ctx_used, 0, fits).ok_or(MenuEncodeError::DoesNotFit)?;
             }
             drafts.push(PageDraft { kind: s.kind, title: &s.title, items: &s.items[start..end] });
             start = end;
@@ -335,7 +354,7 @@ pub fn encode_menu(spec: &MenuSpec) -> Result<Vec<Value>, MenuEncodeError> {
     let frames: Vec<Value> = drafts
         .iter()
         .enumerate()
-        .map(|(i, d)| page_frame(spec, d, i + 1, pages, &ctx_used, LABEL_MAX))
+        .map(|(i, d)| page_frame(spec, d, i + 1, pages, &ctx_used, label_max))
         .collect();
     if frames.iter().any(|f| frame_len(f) > MAX_FRAME_BYTES) {
         return Err(MenuEncodeError::DoesNotFit);
@@ -584,6 +603,34 @@ mod tests {
             .map(|_| MenuSection { kind: MenuKind::Options, title: "t".into(), items: vec![MenuItem::new("x", MenuRole::Normal)] })
             .collect();
         assert_eq!(encode_menu(&s), Err(MenuEncodeError::TooManyPages));
+    }
+
+    #[test]
+    fn reply_options_keep_up_to_64_bytes() {
+        let labels = ["帮我查一下 Logitech 键盘在 macOS 上的兼容性", "帮我跑一次完整的固件构建和主机单测", "先不管清理，我想先看看昨天的 MR 评审"];
+        assert!(labels.iter().all(|l| l.len() > 24 && l.len() <= LABEL_MAX));
+        let items = labels.iter().map(|l| MenuItem::new(*l, MenuRole::Normal)).collect();
+        let mut s = MenuSpec::single("o1", MenuKind::Options, "Options", items);
+        s.ctx = "c".repeat(60);
+        let f = encode_menu(&s).unwrap();
+        for (i, l) in labels.iter().enumerate() {
+            assert_eq!(f[0]["payload"]["items"][i]["label"], *l);
+        }
+        assert_eq!(f[0]["payload"]["ctx"].as_str().unwrap().len(), 60);
+        // Longer than the cap: cut on a character boundary, dots included in the 64 bytes.
+        s.sections[0].items[0].label = "测".repeat(30);
+        let l = encode_menu(&s).unwrap()[0]["payload"]["items"][0]["label"].as_str().unwrap().to_string();
+        assert!(l.len() <= LABEL_MAX && l.ends_with("..."));
+    }
+
+    #[test]
+    fn many_long_options_fall_back_to_short_labels_instead_of_too_many_pages() {
+        let items: Vec<MenuItem> = (0..48).map(|_| MenuItem::new("测".repeat(21), MenuRole::Normal)).collect();
+        let mut s = MenuSpec::single("o2", MenuKind::Options, "Options", items);
+        s.ctx = "c".repeat(120);
+        let frames = encode_menu(&s).unwrap();
+        assert!(frames.len() <= PAGES_MAX);
+        assert_eq!(frames.iter().map(|f| f["payload"]["items"].as_array().unwrap().len()).sum::<usize>(), 48);
     }
 
     #[test]

@@ -43,6 +43,7 @@ pub mod connection_prefs;
 pub mod ota;
 pub mod status_sink;
 pub mod transport;
+pub mod ui_error;
 pub mod voice_send;
 
 use protocol::Inbound;
@@ -191,7 +192,7 @@ fn flag(value: Option<bool>) -> &'static str {
     }
 }
 
-#[cfg(any(test, target_os = "windows"))]
+#[cfg(any(test, target_os = "windows", target_os = "macos"))]
 fn ensure_usb_provisioning_transport(
     connected: bool,
     kind: transport::TransportKind,
@@ -199,17 +200,17 @@ fn ensure_usb_provisioning_transport(
     if connected && kind == transport::TransportKind::Usb {
         Ok(())
     } else {
-        Err("WiFi and UUID/AuthKey settings require an active USB connection".to_string())
+        Err("usb_required".to_string())
     }
 }
 
 /// Held for the whole of one `connect_device` call (CP-05). A second connect
 /// that starts while one is in flight is refused instead of opening the same
 /// port or BLE device twice. Released on drop, including early returns.
-#[cfg(any(test, target_os = "windows"))]
+#[cfg(any(test, target_os = "windows", target_os = "macos"))]
 struct ConnectClaim<'a>(&'a std::sync::atomic::AtomicBool);
 
-#[cfg(any(test, target_os = "windows"))]
+#[cfg(any(test, target_os = "windows", target_os = "macos"))]
 impl<'a> ConnectClaim<'a> {
     fn try_claim(flag: &'a std::sync::atomic::AtomicBool) -> Option<Self> {
         use std::sync::atomic::Ordering;
@@ -219,7 +220,7 @@ impl<'a> ConnectClaim<'a> {
     }
 }
 
-#[cfg(any(test, target_os = "windows"))]
+#[cfg(any(test, target_os = "windows", target_os = "macos"))]
 impl Drop for ConnectClaim<'_> {
     fn drop(&mut self) {
         self.0.store(false, std::sync::atomic::Ordering::Release);
@@ -296,7 +297,7 @@ pub fn inbound_to_json(frame: &Inbound) -> serde_json::Value {
             "wifi_ssid": payload.wifi_ssid, "wifi_ip": payload.wifi_ip,
             "wifi_rssi": payload.wifi_rssi, "wifi_mac": payload.wifi_mac,
             "ble_mac": payload.ble_mac, "ble_name": payload.ble_name, "ble_paired": payload.ble_paired,
-            "pid": payload.pid, "uuid": payload.uuid, "authkey": payload.authkey, "license": payload.license
+            "pid": payload.pid, "pid_source": payload.pid_source, "uuid": payload.uuid, "authkey": payload.authkey, "license": payload.license
         }),
         Inbound::DeviceSettings { seq, payload } => json!({
             "kind": "device_settings", "seq": seq,
@@ -304,7 +305,8 @@ pub fn inbound_to_json(frame: &Inbound) -> serde_json::Value {
             "language": payload.language, "voice_mode": payload.voice_mode,
             "led_power": payload.led_power, "led_auto_off_s": payload.led_auto_off_s,
             "font_size": payload.font_size, "animation": payload.animation,
-            "license": payload.license, "ble_paired": payload.ble_paired
+            "license": payload.license, "pid": payload.pid, "pid_source": payload.pid_source,
+            "ble_paired": payload.ble_paired
         }),
         Inbound::MenuResult { seq, payload } => json!({
             "kind": "menu_result", "seq": seq, "id": payload.id,
@@ -329,21 +331,21 @@ pub fn inbound_to_json(frame: &Inbound) -> serde_json::Value {
     }
 }
 
-/// Launch the desktop application (Windows).
-#[cfg(target_os = "windows")]
+/// Launch the desktop application (Windows and macOS).
+#[cfg(any(target_os = "windows", target_os = "macos"))]
 pub fn run() {
     app::run();
 }
 
 /// Keep the pure Rust core testable on the Linux build host without GTK/WebKit.
-#[cfg(not(target_os = "windows"))]
+#[cfg(not(any(target_os = "windows", target_os = "macos")))]
 pub fn run() {
-    eprintln!("the Companion desktop application is supported on Windows");
+    eprintln!("the Companion desktop application is supported on Windows and macOS");
 }
 
-// ───────────────────────── Tauri application (Windows) ─────────────────────────
+// ───────────────────────── Tauri application (Windows, macOS) ─────────────────────────
 
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "macos"))]
 mod app {
     use crate::ble_pair;
     use crate::ble_pairing;
@@ -605,7 +607,7 @@ mod app {
         if require_usb {
             crate::ensure_usb_provisioning_transport(transport_guard.is_some(), kind_enum)?;
         }
-        let transport = transport_guard.as_mut().ok_or("device is not connected")?;
+        let transport = transport_guard.as_mut().ok_or("device_not_connected")?;
         let result = transport.write_json(payload);
         let elapsed = started.elapsed();
         let slow_or_failed = result.is_err() || elapsed >= Duration::from_millis(250);
@@ -841,7 +843,7 @@ mod app {
             .map_err(|_| "state lock poisoned")?
             .crew_api
             .clone()
-            .ok_or("Kiro Crew API client is unavailable")?;
+            .ok_or("crew_api_unavailable")?;
         let slots = client.list_slots()?;
         if let Ok(mut inner) = state.inner.lock() {
             inner.crew_api_slots = slots.clone();
@@ -864,7 +866,7 @@ mod app {
             .map_err(|_| "state lock poisoned")?
             .crew_api
             .clone()
-            .ok_or("Kiro Crew API client is unavailable")?;
+            .ok_or("crew_api_unavailable")?;
         let receipt = client.send_message(&slot, &message)?;
         if let Ok(mut inner) = state.inner.lock() {
             inner.crew_api_drafts.remove(&slot);
@@ -891,7 +893,7 @@ mod app {
             .map_err(|_| "state lock poisoned")?
             .crew_api
             .clone()
-            .ok_or("Kiro Crew API client is unavailable")?;
+            .ok_or("crew_api_unavailable")?;
         match action.as_str() {
             "continue" => client.continue_slot(&slot)?,
             "interrupt" => client.interrupt_slot(&slot)?,
@@ -934,7 +936,7 @@ mod app {
         // this claim two calls could both pass the check and open the same
         // port or BLE device.
         let _claim = crate::ConnectClaim::try_claim(&shared.connecting)
-            .ok_or("A connection attempt is already in progress.")?;
+            .ok_or("connect_in_progress")?;
         // Only one transport at a time. If something is already connected, do
         // NOT silently tear it down — tell the user to disconnect first. This
         // makes switching USB<->BLE an explicit two-step action and avoids
@@ -947,15 +949,14 @@ mod app {
                 .unwrap_or(false);
             if already {
                 let inner = shared.inner.lock().map_err(|_| "state lock poisoned")?;
-                let current = match inner.kind {
-                    TransportKind::Usb => "USB",
-                    TransportKind::Ble => "BLE",
-                    TransportKind::None => "a transport",
+                let code = match inner.kind {
+                    TransportKind::Usb => "already_connected_usb",
+                    TransportKind::Ble => "already_connected_ble",
+                    TransportKind::None => "already_connected",
                 };
-                let want = if transport_kind == "ble" { "BLE" } else { "USB" };
-                return Err(format!(
-                    "Already connected over {current} ({}). Disconnect first before connecting over {want}.",
-                    if inner.endpoint.is_empty() { "—" } else { inner.endpoint.as_str() }
+                return Err(crate::ui_error::with_detail(
+                    code,
+                    if inner.endpoint.is_empty() { "—" } else { inner.endpoint.as_str() },
                 ));
             }
         }
@@ -968,15 +969,15 @@ mod app {
                 let device_id = port_name
                     .clone()
                     .filter(|s| !s.is_empty())
-                    .ok_or("BLE connect requires a device id (scan and pick one)")?;
-                let key = ble_pairing::load().ok_or(
-                    "This PC is not paired with the keyboard for BLE. Open Settings > BLE pairing on the keyboard and use Pair over Bluetooth, or connect over USB and pair.",
-                )?;
+                    .ok_or("ble_device_required")?;
+                // Error code, not prose: the UI maps it to a translated text
+                // (conn.error.bleNotPaired in useCompanion.ts).
+                let key = ble_pairing::load().ok_or("ble_not_paired")?;
                 let transport =
                     BleGattTransport::connect(device_id, line_tx, key).map_err(|err| {
                         diagnostics::record("ERROR", "connect", &format!("BLE failed: {err}"));
                         log_line(&app, format!("[ERROR] ble transport: {err}"));
-                        err
+                        crate::ui_error::coded("ble_connect_failed", err)
                     })?;
                 Box::new(transport)
             }
@@ -985,7 +986,7 @@ mod app {
                     UsbSerialTransport::connect(port_name.clone(), line_tx).map_err(|err| {
                         diagnostics::record("ERROR", "connect", &format!("USB failed: {err}"));
                         log_line(&app, format!("[ERROR] transport: {err}"));
-                        err
+                        crate::ui_error::coded("usb_connect_failed", err)
                     })?;
                 Box::new(transport)
             }
@@ -1392,7 +1393,7 @@ mod app {
     #[tauri::command]
     fn send_wifi(state: State<Shared>, ssid: String, pass: String) -> Result<(), String> {
         if ssid.trim().is_empty() {
-            return Err("SSID is required".to_string());
+            return Err("ssid_required".to_string());
         }
         write_board_usb_only(state.inner(), &protocol::wifi_payload(ssid.trim(), &pass))
     }
@@ -1410,7 +1411,7 @@ mod app {
     #[tauri::command]
     fn wifi_saved_forget(state: State<Shared>, ssid: String) -> Result<(), String> {
         if ssid.is_empty() || ssid.len() > 32 {
-            return Err("SSID must be 1..32 bytes".to_string());
+            return Err("ssid_length".to_string());
         }
         write_board_usb_only(state.inner(), &protocol::wifi_forget_payload(&ssid))
     }
@@ -1428,7 +1429,7 @@ mod app {
     #[tauri::command]
     fn send_license(state: State<Shared>, uuid: String, authkey: String) -> Result<(), String> {
         if uuid.trim().is_empty() || authkey.trim().is_empty() {
-            return Err("UUID and AuthKey are both required".to_string());
+            return Err("license_required".to_string());
         }
         write_board_usb_only(
             state.inner(),
@@ -1444,7 +1445,7 @@ mod app {
     fn send_pid(state: State<Shared>, pid: String) -> Result<(), String> {
         let pid = pid.trim();
         if !protocol::pid_is_valid(pid) {
-            return Err("PID must be 16 characters of a-z and 0-9".to_string());
+            return Err("pid_invalid".to_string());
         }
         write_board_usb_only(state.inner(), &protocol::pid_payload(pid))
     }
@@ -1484,12 +1485,13 @@ mod app {
         use base64::Engine as _;
         let bytes = base64::engine::general_purpose::STANDARD
             .decode(data_b64.trim())
-            .map_err(|_| "the file could not be read".to_string())?;
-        let pkg = crate::ota::Package::parse(&bytes, &crate::ota::trusted_keys())?;
+            .map_err(|_| "ota_file_unreadable".to_string())?;
+        let pkg = crate::ota::Package::parse(&bytes, &crate::ota::trusted_keys())
+            .map_err(|err| crate::ui_error::coded("ota_load_failed", err))?;
         let info = pkg.info.clone();
         let mut inner = state.inner.lock().map_err(|_| "state lock poisoned")?;
         if inner.ota.as_ref().is_some_and(|s| s.active()) {
-            return Err("an update is already running".to_string());
+            return Err("ota_running".to_string());
         }
         inner.ota_package = Some(pkg);
         Ok(info)
@@ -1502,20 +1504,20 @@ mod app {
         let (begin, progress) = {
             let mut inner = shared.inner.lock().map_err(|_| "state lock poisoned")?;
             if inner.kind != TransportKind::Usb {
-                return Err("firmware updates need the USB connection".to_string());
+                return Err("ota_needs_usb".to_string());
             }
             match inner.ota_device_key.as_str() {
-                "" => return Err("this keyboard firmware cannot update over USB".to_string()),
-                "none" => return Err("this keyboard firmware has no update key (placeholder build)".to_string()),
+                "" => return Err("ota_no_usb_update".to_string()),
+                "none" => return Err("ota_no_key".to_string()),
                 _ => {}
             }
             if inner.ota.as_ref().is_some_and(|s| s.active()) {
-                return Err("an update is already running".to_string());
+                return Err("ota_running".to_string());
             }
-            let pkg = inner.ota_package.clone().ok_or("pick an update file first")?;
+            let pkg = inner.ota_package.clone().ok_or("ota_pick_file")?;
             if pkg.info.key.as_str() != inner.ota_device_key {
                 return Err(format!(
-                    "the file is signed with the {} key; this keyboard takes {} packages",
+                    "ota_key_mismatch:{}:{}",
                     pkg.info.key.as_str(),
                     inner.ota_device_key
                 ));
@@ -1537,13 +1539,13 @@ mod app {
         let shared = state.inner().clone();
         let (abort, progress) = {
             let mut inner = shared.inner.lock().map_err(|_| "state lock poisoned")?;
-            let sender = inner.ota.as_mut().ok_or("no update is running")?;
+            let sender = inner.ota.as_mut().ok_or("ota_none_running")?;
             (sender.abort(), sender.progress())
         };
         emit_ota(&app, &shared, &progress);
         match abort {
             Some(frame) => write_board_usb_only(&shared, &frame),
-            None => Err("the keyboard is already installing; do not unplug it".to_string()),
+            None => Err("ota_installing".to_string()),
         }
     }
 
@@ -1627,13 +1629,13 @@ mod app {
     #[tauri::command]
     fn ble_pair_air(app: AppHandle, device_id: String) -> Result<(), String> {
         if device_id.trim().is_empty() {
-            return Err("scan and pick the keyboard first".into());
+            return Err("ble_pick_keyboard".into());
         }
         let (tx, rx) = std::sync::mpsc::channel::<bool>();
         {
             let mut slot = AIR_PAIR_ANSWER.lock().map_err(|_| "pairing state poisoned")?;
             if slot.is_some() {
-                return Err("a Bluetooth pairing is already running".into());
+                return Err("ble_pair_running".into());
             }
             *slot = Some(tx);
         }
@@ -1668,6 +1670,7 @@ mod app {
                     }
                     Err(reason) => {
                         log_line(&app, format!("[BLE] pairing over Bluetooth failed: {reason}"));
+                        let reason = crate::ui_error::coded("ble_pair_failed", reason);
                         let _ = app.emit("ble-air-pair", serde_json::json!({"state": "failed", "reason": reason}));
                     }
                 }
@@ -1676,7 +1679,7 @@ mod app {
                 if let Ok(mut slot) = AIR_PAIR_ANSWER.lock() {
                     *slot = None;
                 }
-                format!("spawn pairing thread failed: {err}")
+                format!("ble_pair_failed:spawn pairing thread failed: {err}")
             })?;
         Ok(())
     }
@@ -1685,7 +1688,7 @@ mod app {
     #[tauri::command]
     fn ble_pair_air_answer(confirm: bool) -> Result<(), String> {
         let slot = AIR_PAIR_ANSWER.lock().map_err(|_| "pairing state poisoned")?;
-        slot.as_ref().ok_or("no Bluetooth pairing is running")?.send(confirm).map_err(|_| "pairing already ended".into())
+        slot.as_ref().ok_or("ble_pair_none_running")?.send(confirm).map_err(|_| "ble_pair_ended".into())
     }
 
     /// Forget the key on this PC. The keyboard keeps its copy until it is
@@ -1756,6 +1759,35 @@ mod app {
             .lock()
             .map_err(|_| "controller lock poisoned")?
             .chord(chord)
+    }
+
+    /// macOS: whether Accessibility (needed to type into Kiro Crew) is
+    /// `granted` or `denied`; `not_applicable` on Windows.
+    #[tauri::command]
+    fn mac_accessibility_status() -> &'static str {
+        crate::kirocrew_control::accessibility_state()
+    }
+
+    /// macOS: show the system Accessibility prompt, return the new state.
+    #[tauri::command]
+    fn mac_accessibility_request() -> &'static str {
+        crate::kirocrew_control::request_accessibility()
+    }
+
+    /// macOS: open System Settings at the Accessibility pane (fixed URL).
+    #[tauri::command]
+    fn mac_open_accessibility_settings() -> Result<(), String> {
+        crate::kirocrew_control::open_accessibility_settings()
+    }
+
+    /// LCD text for a failed injection: Accessibility off needs the user to
+    /// act on the Mac; everything else keeps the focus wording.
+    fn control_error_lcd(err: &str) -> &'static str {
+        if err.contains("Accessibility") {
+            crate::lcd_text::lcd("Allow access on Mac")
+        } else {
+            crate::lcd_text::lcd("Crew window not in front")
+        }
     }
 
     // ─────────────── FP-4b M4: per-key chat-number bind slots (§3.2) ───────────────
@@ -2508,7 +2540,7 @@ mod app {
             inner
                 .crew_api
                 .clone()
-                .ok_or_else(|| "Kiro Crew API client is unavailable".to_string())?
+                .ok_or_else(|| "crew_api_unavailable".to_string())?
         };
         let app_cb = app.clone();
         let state_cb = state.clone();
@@ -2799,16 +2831,13 @@ mod app {
         Ok(status)
     }
 
-    /// Open the Crew configuration directory containing hooks.json in Explorer.
+    /// Open the Crew configuration directory containing hooks.json in Explorer (Windows) or Finder (macOS).
     #[tauri::command]
     fn kc_open_hooks_folder() -> Result<String, String> {
         let dir = hook_install::hooks_dir().ok_or("cannot resolve Kiro Crew configuration directory")?;
         std::fs::create_dir_all(&dir)
             .map_err(|e| format!("create {}: {e}", dir.display()))?;
-        std::process::Command::new("explorer.exe")
-            .arg(&dir)
-            .spawn()
-            .map_err(|e| format!("open {} in Explorer: {e}", dir.display()))?;
+        crate::app_dirs::reveal_dir(&dir)?;
         Ok(dir.display().to_string())
     }
 
@@ -2852,7 +2881,16 @@ mod app {
                 "board-reader",
                 &format!("started connection_id={connection_id}"),
             );
-            while let Ok(line) = line_rx.recv() {
+            // A non-encoder line read while folding encoder turns; handled next.
+            let mut held: Option<String> = None;
+            loop {
+                let line = match held.take() {
+                    Some(line) => line,
+                    None => match line_rx.recv() {
+                        Ok(line) => line,
+                        Err(_) => break,
+                    },
+                };
                 // Stop if this connection has been superseded. Check the
                 // transport presence and the connection id under their own
                 // locks (taken one at a time, never nested).
@@ -2872,7 +2910,40 @@ mod app {
                     break;
                 }
                 if let Some(frame) = protocol::decode_line(&line) {
-                    handle_frame(&app, &state, frame);
+                    // The PC action for a turn (focus + keys) takes tens of ms,
+                    // so turns queue behind it. Fold the queued turns into one
+                    // net move; each is still acked and shown in the log.
+                    let mut net = None;
+                    let mut held_item: Option<(Option<Inbound>, String)> = None;
+                    if let Inbound::Encoder { payload, .. } = &frame {
+                        let (total, merged) = crate::kirocrew_control::coalesce_detents(
+                            payload.detents,
+                            || {
+                                // Only a line that is already queued; never wait.
+                                let line = line_rx.try_recv().ok()?;
+                                Some((protocol::decode_line(&line), line))
+                            },
+                            |(f, _): &(Option<Inbound>, String)| match f {
+                                Some(enc @ Inbound::Encoder { seq, payload }) => {
+                                    // shortcut: acked here without the liveness
+                                    // check above; the next line rechecks it.
+                                    if let Some(seq) = seq {
+                                        let _ = write_board(&state, &protocol::ack_payload(*seq));
+                                    }
+                                    publish_rx(&app, enc);
+                                    Some(payload.detents)
+                                }
+                                _ => None,
+                            },
+                            &mut held_item,
+                        );
+                        held = held_item.take().map(|(_, line)| line);
+                        if merged > 0 {
+                            net = Some(total);
+                            log_line(&app, format!("[ENC-COALESCE] merged {} turns -> net {total}", merged + 1));
+                        }
+                    }
+                    handle_frame(&app, &state, frame, net);
                 } else {
                     diagnostics::record(
                         "WARN",
@@ -3206,7 +3277,7 @@ mod app {
     }
 
     /// Export scenes to `~/.ak-companion/scene-exports/scenes-<time>.json`,
-    /// open that folder in Explorer, and return the file path.
+    /// open that folder in Explorer or Finder, and return the file path.
     #[tauri::command]
     fn scene_export_file(state: State<Shared>, ids: Vec<String>) -> Result<String, String> {
         let text = state.inner.lock().map_err(|_| "state lock poisoned")?.scenes.export(&ids)?;
@@ -3214,7 +3285,7 @@ mod app {
         std::fs::create_dir_all(&dir).map_err(|e| format!("create {}: {e}", dir.display()))?;
         let path = dir.join(format!("scenes-{}.json", chrono::Local::now().format("%Y%m%d-%H%M%S")));
         std::fs::write(&path, text).map_err(|e| format!("write {}: {e}", path.display()))?;
-        let _ = std::process::Command::new("explorer.exe").arg(&dir).spawn();
+        let _ = crate::app_dirs::reveal_dir(&dir);
         Ok(path.display().to_string())
     }
 
@@ -3249,7 +3320,9 @@ mod app {
         scene_cmd(&app, state.inner(), |m| m.import_from_board(slot).map(|f| ((), f)))
     }
 
-    fn handle_frame(app: &AppHandle, state: &Shared, frame: Inbound) {
+    /// `net_detents`: for an encoder frame, the net turn of the queued turns
+    /// folded into it (the PC action uses it; the UI and ack use the frame).
+    fn handle_frame(app: &AppHandle, state: &Shared, frame: Inbound, net_detents: Option<i32>) {
         let received = Instant::now(); // [KEY-TIMING] stage origin
         // Key and encoder frames reach the UI the moment they are read. They
         // used to be published at the end of this function, after the PC action
@@ -3543,7 +3616,15 @@ mod app {
                 .inner
                 .lock()
                 .ok()
-                .map(|inner| (inner.control_enabled, inner.kc_router.route(&frame)))
+                .map(|inner| {
+                    let action = match (&frame, net_detents) {
+                        (Inbound::Encoder { seq, .. }, Some(detents)) => inner
+                            .kc_router
+                            .route(&Inbound::Encoder { seq: *seq, payload: protocol::EncoderPayload { detents } }),
+                        _ => inner.kc_router.route(&frame),
+                    };
+                    (inner.control_enabled, action)
+                })
                 .unwrap_or((false, ControlAction::None));
             if enabled && action != ControlAction::None {
                 let desc = describe_control_action(&action);
@@ -3563,6 +3644,17 @@ mod app {
                         ),
                     );
                 }
+                if matches!(frame, Inbound::Encoder { .. }) {
+                    log_line(
+                        app,
+                        format!(
+                            "[ENC-TIMING] {desc} route={}ms focus+keys={}ms total={}ms",
+                            routed.as_millis(),
+                            started.elapsed().as_millis(),
+                            received.elapsed().as_millis()
+                        ),
+                    );
+                }
                 match result {
                     Ok(()) => log_line(app, format!("[KC-CTL] fallback {desc}")),
                     Err(e) => {
@@ -3573,7 +3665,7 @@ mod app {
                             write_menu_frames(
                                 app,
                                 state,
-                                vec![notice_payload(crate::lcd_text::lcd("Crew window not in front"), NoticeLevel::Warn)],
+                                vec![notice_payload(control_error_lcd(&e), NoticeLevel::Warn)],
                             );
                         }
                     }
@@ -3625,11 +3717,17 @@ mod app {
                 if let Ok(mut inner) = state.inner.lock() {
                     inner.pc_fill_until = None;
                 }
-                let why = if e.contains("window") { "Crew window not in front" } else { "Typing failed" };
+                let why = if e.contains("Accessibility") {
+                    control_error_lcd(&e)
+                } else if e.contains("window") {
+                    crate::lcd_text::lcd("Crew window not in front")
+                } else {
+                    crate::lcd_text::lcd("Typing failed")
+                };
                 write_menu_frames(
                     app,
                     state,
-                    vec![voice_send::input_restore_payload(text, crate::lcd_text::lcd(why), voice_send::SRC_PC)],
+                    vec![voice_send::input_restore_payload(text, why, voice_send::SRC_PC)],
                 );
             }
         }
@@ -3656,7 +3754,7 @@ mod app {
             write_menu_frames(
                 app,
                 state,
-                vec![notice_payload(crate::lcd_text::lcd("Crew window not in front"), NoticeLevel::Error)],
+                vec![notice_payload(control_error_lcd(&e), NoticeLevel::Error)],
             );
         }
     }
@@ -4231,6 +4329,9 @@ mod app {
                 ble_pair_air_answer,
                 set_voice_source,
                 kc_bind_window,
+                mac_accessibility_status,
+                mac_accessibility_request,
+                mac_open_accessibility_settings,
                 kc_send_text,
                 kc_command_bar,
                 kc_chord,
@@ -4329,7 +4430,7 @@ mod tests {
         ] {
             assert_eq!(
                 ensure_usb_provisioning_transport(connected, kind).unwrap_err(),
-                "WiFi and UUID/AuthKey settings require an active USB connection"
+                "usb_required"
             );
         }
     }

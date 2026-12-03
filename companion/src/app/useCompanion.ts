@@ -7,6 +7,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 
 import { useI18n, isLocale, type Locale } from "../i18n";
+import { localizeError } from "./errorCodes";
 import { useBoardStatus } from "../ui/boardStatus";
 import {
   clearLiveKeys,
@@ -62,6 +63,8 @@ export function useCompanion() {
   // Listeners are registered once; they read the latest t() through this ref.
   const tRef = useRef(t);
   tRef.current = t;
+  // Backend error code or old prose -> text in the UI language.
+  const errMsg = (error: unknown) => localizeError(errText(error), tRef.current);
 
   const [status, setStatus] = useState<Status>(defaultStatus);
   const [ports, setPorts] = useState<SerialPortInfo[]>([]);
@@ -135,6 +138,7 @@ export function useCompanion() {
     else if (reason === "closed") setUiError(tt("conn.error.windowClosed"));
     else if (reason === "exists") setUiError(tt("conn.error.exists"));
     else if (reason === "cancelled") setUiError(tt("conn.error.cancelled"));
+    else if (reason === "busy") setUiError(tt("conn.error.busy"));
     else setUiError(tt("conn.error.refused", { cmd: command, reason }));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [board.rejection.seq]);
@@ -208,7 +212,8 @@ export function useCompanion() {
       setUiError("");
       await action();
     } catch (error) {
-      setUiError(errText(error));
+      // The backend sends a code instead of prose; show the translated text.
+      setUiError(errMsg(error));
     }
   }
 
@@ -431,7 +436,7 @@ export function useCompanion() {
       setCrewApiError("");
       return await action();
     } catch (error) {
-      setCrewApiError(errText(error));
+      setCrewApiError(errMsg(error));
       return undefined;
     } finally {
       setCrewApiBusy(false);
@@ -465,7 +470,7 @@ export function useCompanion() {
       setLcError("");
       await action();
     } catch (error) {
-      setLcError(errText(error));
+      setLcError(errMsg(error));
       setLcBound(false);
       setLcResult(t("control.legacy.failed"));
     } finally {
@@ -505,7 +510,7 @@ export function useCompanion() {
       setBindError("");
       await action();
     } catch (error) {
-      setBindError(errText(error));
+      setBindError(errMsg(error));
     } finally {
       setBindBusy(false);
     }
@@ -570,7 +575,7 @@ export function useCompanion() {
       setSsError("");
       await action();
     } catch (error) {
-      setSsError(errText(error));
+      setSsError(errMsg(error));
     } finally {
       setSsBusy(false);
     }
@@ -729,7 +734,10 @@ export function useCompanion() {
       }
     });
 
-    const unlistenLicense = listen<string>("license-status", (event) => setLicStatus(event.payload));
+    const unlistenLicense = listen<string>("license-status", (event) => {
+      setLicStatus(event.payload);
+      setLicInfo(null); // a new write result makes the earlier reading stale
+    });
 
     // Product ID write result (the PID itself never comes back).
     const unlistenPid = listen<PidStatus>("pid-status", (event) => {
@@ -739,7 +747,7 @@ export function useCompanion() {
 
     const unlistenLicenseInfo = listen<LicenseInfo>("license-info", (event) => {
       setLicInfo(event.payload);
-      setLicStatus(`read · ${event.payload.source}`);
+      setLicStatus("read");
     });
 
     const unlistenDeviceSettings = listen<DeviceSettings>("device-settings", (event) => {

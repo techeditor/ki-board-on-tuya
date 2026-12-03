@@ -1,6 +1,6 @@
 [package]
 name = "agentic-keyboard-companion"
-version = "0.3.27"
+version = "0.3.39"
 description = "Companion app for the T5AI-Core agentic keyboard"
 authors = ["Ki-board"]
 edition = "2021"
@@ -76,15 +76,33 @@ tar = { version = "0.4", default-features = false }
 # Doubao frames may be gzip-compressed. Already in the tree; MIT/Apache-2.0.
 flate2 = "1"
 
-[target.'cfg(target_os = "windows")'.dependencies]
+# Desktop app (Windows and macOS): the Tauri shell, and TLS for the cloud ASR
+# WebSockets and the model download through the OS stack (SChannel on
+# Windows, Security.framework on macOS; no OpenSSL). native-tls MIT/Apache-2.0.
+[target.'cfg(any(target_os = "windows", target_os = "macos"))'.dependencies]
 tauri = { version = "2", features = [] }
-# PC ASR on Windows only: TLS for the cloud WebSockets and the model
-# download (SChannel, no OpenSSL), the Credential Manager for API keys, and
-# WASAPI microphone capture. native-tls/keyring MIT/Apache-2.0, cpal Apache-2.0.
 native-tls = "0.2"
+reqwest = { version = "=0.13.4", default-features = false, features = ["blocking", "json", "native-tls"] }
+
+# Windows only for now: the Credential Manager for API keys and WASAPI
+# microphone capture. The macOS Keychain and CoreAudio backends come in later
+# milestones (internal macOS migration plan, M1 and M3).
+# keyring MIT/Apache-2.0, cpal Apache-2.0.
+[target.'cfg(target_os = "windows")'.dependencies]
 keyring = { version = "3", default-features = false, features = ["windows-native"] }
 cpal = "0.18"
-reqwest = { version = "=0.13.4", default-features = false, features = ["blocking", "json", "native-tls"] }
+
+# macOS: libproc (proc_pidinfo, proc_pidpath) for the Crew gateway identity
+# check (crew_identity.rs). Already in the tree. MIT/Apache-2.0.
+[target.'cfg(target_os = "macos")'.dependencies]
+libc = "0.2"
+# Key injection (M2): CGEvent posting, Accessibility check and the Crew app lookup.
+# Versions are the ones Tauri already locks, so no new crate enters the tree.
+core-graphics = { version = "=0.25.0", features = ["elcapitan"] }
+core-foundation = "=0.10.1"
+objc2 = "=0.6.4"
+objc2-foundation = { version = "=0.3.2", default-features = false, features = ["std", "NSArray", "NSString", "NSURL"] }
+objc2-app-kit = { version = "=0.3.2", default-features = false, features = ["std", "libc", "NSRunningApplication", "NSWorkspace"] }
 
 [dev-dependencies]
 env_logger = "0.11"

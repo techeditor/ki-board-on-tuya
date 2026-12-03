@@ -45,7 +45,7 @@ Companion 目前在 Windows 上运行，macOS 支持在计划中。
 ├── firmware/app/        # 产品固件（TuyaOpen，C）
 ├── companion/           # 桌面端 Companion（Tauri：Rust + React/TS）
 ├── shared/protocol/     # 权威通信协议
-├── docs/                # 架构概览、用户手册
+├── docs/                # 架构概览、用户手册、版本历史
 └── hardware/            # 引脚映射与设计导出
 ```
 
@@ -81,6 +81,7 @@ cd src-tauri && cargo check   # Rust 构建检查
 | [shared/protocol/protocol.md](shared/protocol/protocol.md) | 权威协议规范 |
 | [docs/architecture.md](docs/architecture.md) | 架构概览 |
 | [docs/user-manual.md](docs/user-manual.md) | 用户手册（[English](docs/user-manual.en.md)） |
+| [docs/release-history.md](docs/release-history.md) | 版本历史：硬件、固件和 Companion 的版本（[English](docs/release-history.en.md)） |
 
 ## 参与贡献
 

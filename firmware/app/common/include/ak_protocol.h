@@ -142,6 +142,7 @@ typedef struct {
     bool        license_present;
     const char *pid;        /* "present" / "pending" (restart to apply) / "missing" */
     bool        ble_paired;
+    const char *pid_source; /* "kv" / "compile_time" / "none" (ak_pid_src_str); NULL leaves the field out */
 } ak_proto_settings_t;
 
 int ak_proto_device_settings(char *buf, size_t size, uint32_t seq, const ak_proto_settings_t *s);

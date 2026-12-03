@@ -3,8 +3,8 @@
  * @brief The voice input strip on the home page (keyboard mode): the text
  *        buffer K4 / K5 / K6 edit and send, and where the strip sits.
  *
- * The recognised text is appended to the strip; edits happen at the end only
- * (no caret). The text that K6 sends travels in one `key` frame, which
+ * The recognised text is inserted at the caret (EC11 moves it, K4 deletes the
+ * character before it). The text that K6 sends travels in one `key` frame, which
  * UART and BLE cap at 511 bytes, so the limit is the JSON-escaped size of the
  * text, not its raw size. Pure C, host-tested; drawing is ak_inputbar_draw.c.
  */
@@ -29,11 +29,16 @@
  *  character 6; everything else is copied as UTF-8). */
 size_t ak_input_escaped_len(const char *s);
 
-/** Append `add` to `buf` (capacity AK_INPUT_TEXT_MAX + 1). Control characters
- *  and line breaks become spaces; leading / trailing spaces of `add` go. Two
- *  ASCII neighbours are joined by one space (CJK joins as is). Text that does
- *  not fit is cut at a character boundary. Returns the bytes added;
- *  `*clipped` tells whether anything was cut off. */
+/** Insert `add` into `buf` (capacity AK_INPUT_TEXT_MAX + 1) at the caret
+ *  `*caret` (a byte offset on a character boundary; 0 = start, strlen = end).
+ *  Control characters and line breaks become spaces; leading / trailing spaces
+ *  of `add` go. An ASCII neighbour on either side of an ASCII edge of `add` is
+ *  separated by one space (CJK joins as is). Text that does not fit is cut at a
+ *  character boundary. The caret moves behind everything inserted. Returns the
+ *  bytes added; `*clipped` tells whether anything was cut off. */
+size_t ak_input_insert(char *buf, size_t *caret, const char *add, bool *clipped);
+
+/** Append `add` at the end of `buf` (ak_input_insert with the caret at the end). */
 size_t ak_input_append(char *buf, const char *add, bool *clipped);
 
 /** Replace `buf` with `text` under the same rules. */
@@ -41,6 +46,20 @@ size_t ak_input_set(char *buf, const char *text, bool *clipped);
 
 /** Delete the last UTF-8 character. False when `buf` is empty. */
 bool ak_input_pop(char *buf);
+
+/** Delete the UTF-8 character before the caret and move the caret back.
+ *  False when the caret is at the start. */
+bool ak_input_delete_before(char *buf, size_t *caret);
+
+/** Move the caret one whole UTF-8 character: dir > 0 right, dir < 0 left.
+ *  False (caret unchanged) at an end. */
+bool ak_input_caret_move(const char *buf, size_t *caret, int dir);
+
+/** Wrapped line (0-based) and x offset in px, inside the text area, of the
+ *  caret. A caret at a wrap point sits at the start of the next line. */
+void ak_inputbar_caret_pos(const char *text, size_t caret, uint16_t *line, uint16_t *x);
+/** The first visible line that shows the caret line, moving `first` the least. */
+uint16_t ak_inputbar_first_for_caret(const char *text, size_t caret, uint16_t first);
 
 /* ---- geometry (ak_layout.h tokens, any font size) ---- */
 

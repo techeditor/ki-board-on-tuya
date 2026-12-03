@@ -35,7 +35,7 @@
 #define AK_MENU_TITLE_MAX      40U
 #define AK_MENU_CTX_MAX        120U
 #define AK_MENU_QUEUE_MAX      7U
-#define AK_MENU_LABEL_MAX      24U
+#define AK_MENU_LABEL_MAX      64U /* 21 CJK / ~38 ASCII: a 12 px row; was 24 before 0.3.118 */
 #define AK_MENU_CLOSE_MSG_MAX  32U
 #define AK_MENU_NOTICE_MAX     48U
 #define AK_MENU_PAGES_MAX      12U

@@ -240,7 +240,7 @@ Companion 路由（先 `bind`，再默认规则）：
 键盘「设置 → 设备信息」页的同一份快照，给 Companion 的“设备设置”显示用。**不含任何敏感值**：AuthKey、License、BLE 配对密钥、PID 都只是布尔。键盘屏幕上这三项叫“Tuya PID”“Tuya UUID”“Tuya AuthKey”（中英文相同），不再有单独的“License”行；帧里的 `license` 字段（`uuid` 且 `authkey`）保留给旧 Companion，字段名不变。
 
 ```json
-{"v":1,"seq":9,"type":"device_info","payload":{"fw":"0.3.95","companion":"usb","handshake":true,"cloud":"active","wifi_ssid":"Office-5G","wifi_ip":"192.168.10.23","wifi_rssi":-61,"wifi_mac":"A0:B1:C2:D3:E4:F5","ble_mac":"A0:B1:C2:D3:E4:F6","ble_name":"Ki-board-D3E4F5","ble_paired":true,"pid":true,"uuid":true,"authkey":true,"license":true}}
+{"v":1,"seq":9,"type":"device_info","payload":{"fw":"0.3.95","companion":"usb","handshake":true,"cloud":"active","wifi_ssid":"Office-5G","wifi_ip":"192.168.10.23","wifi_rssi":-61,"wifi_mac":"A0:B1:C2:D3:E4:F5","ble_mac":"A0:B1:C2:D3:E4:F6","ble_name":"Ki-board-D3E4F5","ble_paired":true,"pid":true,"pid_source":"kv","uuid":true,"authkey":true,"license":true}}
 ```
 
 - 时机：`hello_ack` 之后立即发一帧；之后键盘一侧的快照有变化时（Companion 连上或断开、Wi-Fi 连上或断开、IP、蓝牙配对、涂鸦云状态）再发。每秒最多检查一次；只有信号强度变化不发。没有 Companion 连着时不发。
@@ -249,7 +249,8 @@ Companion 路由（先 `bind`，再默认规则）：
 - `wifi_ssid`、`wifi_ip`：没连上 Wi-Fi 时是空串；`wifi_rssi`（dBm，整数）没连上时**不出现**；`wifi_mac`、`ble_mac`：大写冒号分隔，取不到时是空串。SSID 里的控制字符换成 `?`。
 - `ble_name`：蓝牙广播名（`Ki-board-XXXXXX`，同 `system_info`）；`ble_paired`：键盘上存有 BLE 配对密钥（只是有没有，不含内容）。不带蓝牙的固件上 `ble_*` 为空串 / false。
 - `pid` / `uuid` / `authkey`：是否已设置；`license` = `uuid` 且 `authkey`。
-- 长度：最坏情况（32 个引号的 SSID、满长名字）426 字节，低于 BLE 的 511 字节上限；固件的 host 测试检查这个上限。
+- `pid_source`（可选字段）：当前生效的 PID 从哪来，`kv`（设备写入，重置系统会清除）/ `compile_time`（固件编译时自带，重置系统不会清除）/ `none`（未设置），命名与 `license_info.source` 一致。老固件不发这个字段，老 Companion 忽略未知字段；新 Companion 连老固件时字段缺失按“来源未知”处理（不显示来源，不报错，整行照常解析），值不是字符串或不是这三个值时同样按未知处理。只看当前生效的 PID：已写入但待重启时生效的仍是旧值，来源按旧值给（没有旧值就是 `none`），待重启另由 `device_settings_state.pid = pending` 表示。不含 PID 本身。
+- 长度：最坏情况（32 个引号的 SSID、满长名字）446 字节，低于 BLE 的 511 字节上限；固件的 host 测试检查这个上限。
 - 带 `seq`，Companion 回 `ack`。旧 Companion 按未知帧类型忽略。BLE 上只有通过“BLE 安全通道”认证的链路才会收到。
 
 ## PC → 板 命令
@@ -347,7 +348,7 @@ Companion 修改当前运行值（字段都可省略，只改带了的）：
 AK 在握手、本地调节或应用 Companion 命令后回报实际值：
 
 ```json
-{"v":1,"seq":15,"type":"device_settings_state","payload":{"volume":70,"brightness":90,"led_power":"auto","led_auto_off_s":60,"language":"zh","voice_mode":"asr","font_size":12,"animation":true,"license":"present","pid":"present","ble_paired":true}}
+{"v":1,"seq":15,"type":"device_settings_state","payload":{"volume":70,"brightness":90,"led_power":"auto","led_auto_off_s":60,"language":"zh","voice_mode":"asr","font_size":12,"animation":true,"license":"present","pid":"present","pid_source":"kv","ble_paired":true}}
 ```
 
 - `volume`：`0..100`；`brightness`：`10..100`，AK 设置页和 Companion 均以 10% 为步进。
@@ -368,7 +369,7 @@ AK 在握手、本地调节或应用 Companion 命令后回报实际值：
 - `animation`（FR-14）：`true`（默认）/ `false`，左侧三个对话 ghost 的动画（选中时上下浮动、眨眼约 6 s，状态变化时短跳一下，
   之后静止）。与键盘设置页“动画”相同，存 KV（`ak_ghost`，一字节 0/1），重启保留。可写，USB 或已认证 BLE；非布尔值整帧拒绝。
   旧固件不回 `animation`：Companion 不显示该项。
-- `license`（只报告）：`present` / `missing`，只说明有没有 License，绝不带 UUID/AuthKey；`pid`（只报告）：`present` / `pending`（已写入，重启后生效）/ `missing`，不带 PID 本身，旧固件没有该字段；`ble_paired`（只报告）：键盘是否存有
+- `license`（只报告）：`present` / `missing`，只说明有没有 License，绝不带 UUID/AuthKey；`pid`（只报告）：`present` / `pending`（已写入，重启后生效）/ `missing`，不带 PID 本身，旧固件没有该字段；`pid_source`（只报告，可选字段）：`kv` / `compile_time` / `none`，当前生效 PID 的来源，含义和缺失时的处理同 `device_info`（老固件不发，老 Companion 忽略，新 Companion 缺失时不显示来源）；`ble_paired`（只报告）：键盘是否存有
   BLE 配对密钥。两者都不能经 `device_settings` 修改（见下表的敏感项）。
 - 一帧里任何一个字段越界或取值未知，整帧拒绝，不部分生效。
 - AK 是当前运行值的权威来源；Companion 只在收到 `device_settings_state` 后更新显示。键盘上任何一项改完（设置页、
@@ -569,7 +570,7 @@ AK 在握手、本地调节或应用 Companion 命令后回报实际值：
   `reason`：`source`（非 USB）/ `exists`（已有 PID）/ `invalid`（格式不对）/ `storage`（KV 写入失败）。PID 不回显，写入时不记录；它不是秘密，开机日志里的 `(PID=…)` 行会打印生效 PID。
 - 生效 PID：KV 优先，否则编译期值。两者都空时固件不调用 `tuya_iot_init`（涂鸦云、netmgr 不启动，`wifi` 命令回 `failed`），
   License 仍可写入，键盘其他功能和 USB / BLE Companion 正常；状态栏提示“未设置产品 ID：用 USB 写入”。
-- `device_settings_state.pid` 报告状态（`present` / `pending` / `missing`）；设置页 Device info 里的凭据只显示 SET / NOT SET。
+- `device_settings_state.pid` 报告状态（`present` / `pending` / `missing`），`device_settings_state.pid_source` 和 `device_info.pid_source` 报告来源（`kv` / `compile_time` / `none`，可选字段）；设置页 Device info 里的凭据只显示 SET / NOT SET。
 
 ### license_read / license_info（开发调试，仅 USB）
 
@@ -737,7 +738,7 @@ Companion 把需要用户在键盘上做决定的事（权限审批、回复选�
 文字显示在 ① 主页底部的输入栏（状态栏上方，2 行，超过 2 行时 3 行；栏里不显示目标对话名）。
 
 - 只在末尾编辑，没有光标。再按住语音键说话，新文字追加到末尾（前后都是 ASCII 时补一个空格，汉字直接接上；控制字符变成空格）。
-- K4 单击删最后一个字，长按清空（删光时输入栏自动关闭）；K6 单击发送；K1–K3 保持原来的含义（单击切对话，输入栏的文字不动，所以录完发现选错了对话，换一个再按 K6 即可；长按 / 双击的手势同样不动文字）；文字超过 3 行时旋钮滚动输入栏（FR-17，不上报 `encoder`）。
+- K4 单击删光标前一个字，长按清空（删光时输入栏自动关闭）；K6 单击发送；K1–K3 保持原来的含义（单击切对话，输入栏的文字不动，所以录完发现选错了对话，换一个再按 K6 即可；长按 / 双击的手势同样不动文字）；输入栏里有一条光标：旋钮每转一格把光标移动一个 UTF-8 字符，停在两端，不上报 `encoder`（文字超过 3 行时显示区跟着光标滚动，取代 FR-17 滚动）；新识别的文字（`voice` 结果、发送失败后恢复的文字）插在光标处，插入后光标在其后；K6 发送整段，发送或清空后光标复位到末尾。旋钮按下 / 长按不变。
 - 没有超时：输入栏一直留着，直到发送、取消或清空。
 - 文字上限 380 字节（按 JSON 转义后计，约 126 个汉字或 380 个 ASCII 字符）。放满后多出的字不记，状态栏提示
   “输入栏已满，多的字没有记下”。`key` 的 `confirm` 帧固定部分 125 字节（含 `slot` 和 `held_ms`），加 380 不超过 511。
@@ -768,7 +769,7 @@ Companion 把需要用户在键盘上做决定的事（权限审批、回复选�
 | K1 / K2 / K3 | 原来的含义：单击选槽（K6 发到新选的槽），输入栏的文字不动 | 单击选槽，同时结束电脑填入的 20 s 窗口 |
 | K4 | 单击删一字，长按清空；删空后输入栏消失 | 单击 Backspace，长按清空 PC 输入框 |
 | K6 | 单击 = 发送 | 单击 = Enter |
-| 旋钮 | 超过 3 行时滚动输入栏；否则照常上报 `encoder` | 照常上报 `encoder` |
+| 旋钮 | 移动输入栏光标，不上报 `encoder` | 照常上报 `encoder` |
 | 灯 | K4 红呼吸、K6 绿闪；K1–K3 保持会话指示（`waiting` 黄呼吸） | 同左 |
 
 输入栏有字时没有“取消”键：删字或清空都用 K4。② 里等电脑识别结果时 K1 仍可取消那次识别（见 `voice`）。
@@ -833,7 +834,7 @@ Companion 把需要用户在键盘上做决定的事（权限审批、回复选�
 
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
-| `label` | string | 是 | 显示文本（短句），最多 24 字节。只用于显示；Companion 用下标找回完整文本，不依赖 label |
+| `label` | string | 是 | 显示文本（短句），最多 64 字节（0.3.118 前为 24 字节；旧固件仍按 24 字节在字符边界截断，不影响使用）。固件按当前字号的实际像素宽度显示，放得下全显示，放不下才在字符边界截断并加 `...`。只用于显示；Companion 用下标找回完整文本，不依赖 label |
 | `role` | string | 否 | `normal`（缺省，可选择项）/ `confirm` / `cancel` / `danger` / `attention` / `voice`（口述回答），决定键灯颜色；未知值按 `normal` |
 | `needs_double_confirm` | bool | 否 | `true` 时需要二次确认（见下）；缺省 `false` |
 | `checked` | bool | 否 | 当前项打勾（模型/模式的当前值；多选的初始勾选）；缺省 `false` |
@@ -849,9 +850,10 @@ Companion 把需要用户在键盘上做决定的事（权限审批、回复选�
 一帧（不含 `\n`）最多 **511 字节**（UART 与 BLE 密封帧的明文同此上限）。Companion 在发送前按顺序：
 
 1. 省略取缺省值的字段（`role:"normal"`、`false` 布尔、`select:"single"`、`default:0`、`timeout_s:0`、`page`/`pages` 为 1、空 `queue`）。
-2. `label` 截到 24 字节、`title` 40 字节、`ctx` 120 字节，都在 UTF-8 字符边界处截，被截的末尾换成 `...`。
-3. 单页菜单（≤4 项）仍超长：`ctx` 每次再缩 16 字节直到为空，仍超长再把 `label` 缩到 12 字节。
-   多页菜单逐页装填：每页从最多 4 项开始，超长就把本页最后一项挪到下一页；单独一项仍放不下时才缩 `ctx`（每次 16 字节）。
+2. `label` 截到 64 字节、`title` 40 字节、`ctx` 120 字节，都在 UTF-8 字符边界处截，被截的末尾换成 `...`。
+3. 单页菜单（≤4 项）仍超长：先在 `label` 64 字节下把 `ctx` 每次缩 16 字节，最低缩到 48 字节；还不行 `label` 改 40 字节再试一次；
+   仍超长则回到旧规则：`label` 24 字节，`ctx` 每次再缩 16 字节直到为空，最后把 `label` 缩到 12 字节。
+   多页菜单逐页装填（`label` 64 字节；页数超过 12 页时改用 24 字节重排）：每页从最多 4 项开始，超长就把本页最后一项挪到下一页；单独一项仍放不下时才缩 `ctx`（每次 16 字节）。
    每个分段（如模型 / 模式）各自从新的一页开始。
 4. 仍超长或超过 12 页：不发这个菜单（日志记一条），只点灯。
 

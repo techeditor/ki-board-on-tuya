@@ -81,7 +81,12 @@ typedef struct {
     void *ctx;
 } ak_pid_kv_ops_t;
 
+/** Wire name of where the PID in effect comes from, same style as license_info's
+ *  source: "kv" (written to the device) / "compile_time" (built in) / "none". */
+const char *ak_pid_src_str(ak_pid_src_t src);
+
 typedef struct {
+    ak_pid_src_t src;              /* where `pid` came from; NONE while only `pending` exists */
     char pid[AK_PID_LEN + 1U];     /* in effect this boot, "" when none */
     char pending[AK_PID_LEN + 1U]; /* written and verified this boot, effective after restart */
 } ak_pid_state_t;
@@ -107,6 +112,9 @@ const char *ak_pid_get(void);
 
 /** True when a PID is in effect or one was written and awaits the restart. */
 bool ak_pid_known(void);
+
+/** Where the PID in effect this boot comes from (NONE while a write is only pending). */
+ak_pid_src_t ak_pid_source(void);
 
 /** True when a PID was written this boot and only takes effect after restart. */
 bool ak_pid_pending_restart(void);

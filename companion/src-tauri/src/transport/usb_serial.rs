@@ -57,7 +57,7 @@ impl UsbSerialTransport {
         let selected = port_name
             .filter(|port| !port.is_empty())
             .or_else(discover_board_port)
-            .ok_or("board USB serial port not found")?;
+            .ok_or("usb_port_not_found")?;
         diagnostics::record("INFO", "usb-connect", &format!("opening endpoint={selected}"));
 
         let mut port = serialport::new(&selected, BAUD_RATE)
