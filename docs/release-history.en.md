@@ -27,7 +27,7 @@ Current: hardware v0.3.3 standard, firmware 0.3.119, Companion 0.3.39 (latest Gi
 - **Firmware + Companion 0.3.38**: reply options are shown as wide as the row at 12 / 14 / 16 px (the Companion label cap goes from 24 to 64 bytes, and the firmware cuts at the real pixel width and adds "..." only when a label does not fit).
 - **Companion 0.3.39**: fast knob turns are merged into one net move, and Kiro Crew is not focused again when it is already in front, so browsing prompt history no longer lags.
 - **Firmware 0.3.119**: in keyboard input mode, when the input bar has text the knob moves a caret inside it (one character per detent, stops at both ends, no knob event goes to the computer). Newly recognized text is inserted at the caret. K4 single press deletes the character before the caret; K4 long press still clears. The empty bar and PC-fill mode are unchanged.
-- **Companion: macOS support (experimental)**: it builds and launches, and includes the Accessibility permission row, Kiro Crew gateway identity checks and key injection into Kiro Crew. **It has not been verified on a real Mac yet**; treat it as a preview.
+- **Companion: macOS support (experimental)**: it builds and launches, and includes the Accessibility permission row, Kiro Crew gateway identity checks and key injection into Kiro Crew. The macOS build and launch (M0) and the macOS gateway identity check (`crew_identity`) were contributed by Ter Jing Ng (https://github.com/terjing). **It has not been verified on a real Mac yet**; treat it as a preview.
 - **Docs**: new release history page; user manual and protocol docs updated.
 
 ## 2026-11-28

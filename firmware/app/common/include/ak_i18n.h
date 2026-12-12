@@ -367,7 +367,8 @@ bool    ak_lang_from_blob(const uint8_t *blob, size_t len, ak_lang_t *out);
 /**
  * @brief JSON object for the Tuya agent's sessionAttributes "custom.param"
  *        (tuya_ai_agent_set_event_param), telling the cloud agent the reply
- *        language: {"lang":"zh","lang_name":"Simplified Chinese"}.
+ *        language: {"lang":"zh","lang_name":"Simplified Chinese"}. The
+ *        voice mode is added by ak_voice_agent_param() (ak_voice_mode.h).
  */
 const char *ak_lang_agent_param(ak_lang_t lang);
 

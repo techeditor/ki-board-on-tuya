@@ -56,7 +56,26 @@ uint8_t ak_asr_get_volume(void);
  *  `start` begins a HOLD-mode capture and `stop` ends it; the recognized text
  *  arrives later via the ak_asr_text_cb. */
 void ak_asr_start(void);
-void ak_asr_stop(void);
+
+/** Release edge. `held_ms` is how long the key was held; a turn that held the
+ *  key yet received little or no microphone audio schedules a microphone
+ *  rebuild (see ak_asr_poll). */
+void ak_asr_stop(uint32_t held_ms);
+
+/** True while the agent's reply to the last Chat turn is still pending or
+ *  streaming (before it is spoken as well as during). Always false in ASR mode
+ *  and in the stub. */
+bool ak_asr_reply_active(void);
+
+/** Abandon a capture begun by ak_asr_start() without finishing the turn (the
+ *  press turned out to be a click or an accidental tap). No-op in the stub. */
+void ak_asr_cancel(void);
+
+/** Call from the app loop. Stops the agent's reply after an ASR-mode turn's
+ *  text arrived, and rebuilds the microphone path after a turn that held the
+ *  key yet delivered no audio. Returns true once when the microphone was
+ *  rebuilt (the caller can end the "recognizing" wait). False in the stub. */
+bool ak_asr_poll(void);
 
 /** Play the local "long-press to talk" prompt tone (AI_AUDIO_ALERT_LONG_KEY_TALK),
  *  the same clip FP-3 sounds on a K4 double-click. No-op in the stub and a no-op

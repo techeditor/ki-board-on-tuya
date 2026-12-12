@@ -97,6 +97,10 @@ Issues and pull requests are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md)
 ([中文](CONTRIBUTING.zh-CN.md)). Report security problems as described in
 [SECURITY.md](SECURITY.md), not in a public issue.
 
+## Contributors
+
+- Ter Jing Ng (https://github.com/terjing): the macOS Companion migration plan, the macOS build and launch (M0), and the macOS `crew_identity` implementation that verifies the Kiro Crew gateway.
+
 ## License
 
 Software (firmware and Companion) is licensed under the

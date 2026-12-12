@@ -98,7 +98,7 @@
 | reqwest 加 `native-tls` 特性 | MIT/Apache-2.0 | 下载模型 | Windows |
 
 间接依赖新增 55 个，许可证为 MIT、Apache-2.0、ISC、BSD-2-Clause、Zlib、bzip2-1.0.6 的组合（cpal/native-tls 的
-Linux、macOS 后端也进了 `Cargo.lock`，但只在对应平台编译）。没有参考或拷贝另一个开源 ESP32 参考方案（`ref_projects/ki-board/`）的代码。
+Linux、macOS 后端也进了 `Cargo.lock`，但只在对应平台编译）。没有参考或拷贝另一个开源 ESP32 参考方案（`<工作目录>/ki-board-ref-projects/ki-board/`）的代码。
 
 ## 固件与协议
 

@@ -12,6 +12,51 @@ const char *ak_voice_mode_str(ak_voice_mode_t mode)
     return mode == AK_VOICE_MODE_CHAT ? "chat" : "asr";
 }
 
+bool ak_voice_ptt_is_tap(uint32_t held_ms)
+{
+    return held_ms < AK_PTT_TAP_MS;
+}
+
+bool ak_voice_mic_degraded(uint32_t held_ms, uint32_t frames)
+{
+    if (held_ms < 600U) {
+        return false; /* too short to judge */
+    }
+    return (uint64_t)frames * AK_MIC_FRAME_MS * 2U < (uint64_t)held_ms;
+}
+
+bool ak_voice_agent_param(char *out, size_t cap, ak_voice_mode_t mode, const char *lang_param)
+{
+    if (out == NULL || cap == 0U) {
+        return false;
+    }
+    out[0] = '\0';
+    if (lang_param == NULL) {
+        return false;
+    }
+    size_t n = strlen(lang_param);
+    if (n < 3U || lang_param[0] != '{' || lang_param[n - 1U] != '}') {
+        return false;
+    }
+    static const char key[] = ",\"mode\":\"";
+    const char *m           = ak_voice_mode_str(mode);
+    size_t body             = n - 1U; /* everything before the closing '}' */
+    size_t need             = body + (sizeof(key) - 1U) + strlen(m) + 2U /* '"' '}' */ + 1U /* NUL */;
+    if (need > cap) {
+        return false;
+    }
+    memcpy(out, lang_param, body);
+    size_t pos = body;
+    memcpy(out + pos, key, sizeof(key) - 1U);
+    pos += sizeof(key) - 1U;
+    memcpy(out + pos, m, strlen(m));
+    pos += strlen(m);
+    out[pos++] = '"';
+    out[pos++] = '}';
+    out[pos]   = '\0';
+    return true;
+}
+
 bool ak_voice_mode_from_wire(const char *s, ak_voice_mode_t *out)
 {
     if (s == NULL || out == NULL) {

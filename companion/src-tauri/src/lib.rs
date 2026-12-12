@@ -192,6 +192,32 @@ fn flag(value: Option<bool>) -> &'static str {
     }
 }
 
+/// The `display` frame for `slot` (1-based) after its binding changed, so the
+/// keyboard shows the bound chat's current status at once instead of waiting
+/// for the chat's next state change: the hook status if one was seen, else
+/// the Crew API row, else idle; `unbound` when the slot has no chat.
+#[cfg(any(test, target_os = "windows", target_os = "macos"))]
+fn bound_slot_display(
+    slot: u8,
+    binds: &bind_store::BindStore,
+    statuses: &std::collections::HashMap<String, status_sink::DisplayState>,
+    crew_slots: &[crew_api::CrewSlot],
+) -> serde_json::Value {
+    let i = (slot as usize).saturating_sub(1);
+    let id = binds.status_ids().get(i).cloned().unwrap_or_default();
+    let alias = binds.aliases.get(i).cloned().unwrap_or_default();
+    if id.is_empty() {
+        protocol::display_payload(slot, &alias, "unbound", "")
+    } else if let Some(st) = statuses.get(&id) {
+        protocol::display_payload(slot, &st.agent_name, &st.state, &st.text)
+    } else if let Some(row) = crew_slots.iter().find(|s| s.key == id) {
+        let st = crew_api::slot_display_status(row);
+        protocol::display_payload(slot, &st.agent_name, &st.state, &st.text)
+    } else {
+        protocol::display_payload(slot, &alias, "idle", "")
+    }
+}
+
 #[cfg(any(test, target_os = "windows", target_os = "macos"))]
 fn ensure_usb_provisioning_transport(
     connected: bool,
@@ -1872,6 +1898,7 @@ mod app {
     /// router continues to inject Alt+`number` as before.
     #[tauri::command]
     fn kc_bind_session_set(
+        app: AppHandle,
         state: State<Shared>,
         slot: u8,
         number: u8,
@@ -1881,7 +1908,7 @@ mod app {
         if number > 9 {
             return Err(format!("chat number must be 0..=9 (got {number})"));
         }
-        let frame = {
+        {
             let mut inner = state.inner.lock().map_err(|_| "state lock poisoned")?;
             let key = session_id.trim().to_string();
             let name = inner.crew_api_slots.iter().find(|s| s.key == key).map(|s| s.title.clone()).unwrap_or_default();
@@ -1889,9 +1916,10 @@ mod app {
             inner.kc_binds.set(slot, number);
             inner.kc_binds.save()?;
             inner.kc_router.ctx.jump_chats = inner.kc_binds.chats.clone();
-            inner.bindings_frame()
-        };
-        let _ = write_board(state.inner(), &frame);
+        }
+        // Same as a bind on the keyboard: bindings plus the chat's current
+        // status, so the slot does not stay blank until the chat next changes.
+        after_binding_change(&app, state.inner(), slot);
         Ok(())
     }
 
@@ -2466,24 +2494,11 @@ mod app {
         true
     }
 
-    /// A slot's binding changed on the keyboard: names to the keyboard, the
-    /// slot's status colour, and the UI.
+    /// A slot's binding changed (on the keyboard or in the Companion window):
+    /// names to the keyboard, the slot's current status, and the UI.
     fn after_binding_change(app: &AppHandle, state: &Shared, slot: u8) {
         let frames = state.inner.lock().ok().map(|inner| {
-            let b = &inner.kc_binds;
-            let i = (slot as usize).saturating_sub(1);
-            let id = b.status_ids().get(i).cloned().unwrap_or_default();
-            let alias = b.aliases.get(i).cloned().unwrap_or_default();
-            let display = if id.is_empty() {
-                protocol::display_payload(slot, &alias, "unbound", "")
-            } else if let Some(st) = inner.kc_status.get(&id) {
-                protocol::display_payload(slot, &st.agent_name, &st.state, &st.text)
-            } else if let Some(row) = inner.crew_api_slots.iter().find(|s| s.key == id) {
-                let st = slot_display_status(row);
-                protocol::display_payload(slot, &st.agent_name, &st.state, &st.text)
-            } else {
-                protocol::display_payload(slot, &alias, "idle", "")
-            };
+            let display = crate::bound_slot_display(slot, &inner.kc_binds, &inner.kc_status, &inner.crew_api_slots);
             vec![inner.bindings_frame(), display]
         });
         write_frames(state, &frames.unwrap_or_default());
@@ -4364,6 +4379,48 @@ mod app {
 mod tests {
     use super::*;
     use protocol::{EncoderPayload, KeyAction, KeyPayload, VoicePayload, VoiceState};
+
+    fn display_fields(v: &serde_json::Value) -> (u64, String, String) {
+        let p = &v["payload"];
+        (
+            p["chat_slot"].as_u64().unwrap_or(0),
+            p["state"].as_str().unwrap_or("").to_string(),
+            p["text"].as_str().unwrap_or("").to_string(),
+        )
+    }
+
+    #[test]
+    fn bound_slot_display_uses_the_chats_current_status() {
+        let mut binds = bind_store::BindStore::new();
+        binds.set_session_named(2, "local:chat-7", "Email bot").unwrap();
+        let idle_with_reply = crew_api::CrewSlot {
+            key: "chat-7".into(),
+            last_message: "digest sent".into(),
+            ..Default::default()
+        };
+        let statuses = std::collections::HashMap::new();
+        // An unchanged idle chat (no hook status yet) still shows at once.
+        let v = bound_slot_display(2, &binds, &statuses, std::slice::from_ref(&idle_with_reply));
+        assert_eq!(display_fields(&v), (2, "info".into(), "digest sent".into()));
+        // A hook status wins over the API row.
+        let mut statuses = std::collections::HashMap::new();
+        statuses.insert(
+            "chat-7".to_string(),
+            status_sink::DisplayState { state: "running".into(), text: "agent running".into(), ..Default::default() },
+        );
+        let v = bound_slot_display(2, &binds, &statuses, std::slice::from_ref(&idle_with_reply));
+        assert_eq!(display_fields(&v).1, "running");
+    }
+
+    #[test]
+    fn bound_slot_display_unbound_and_unknown() {
+        let binds = bind_store::BindStore::new();
+        let none = std::collections::HashMap::new();
+        assert_eq!(display_fields(&bound_slot_display(1, &binds, &none, &[])).1, "unbound");
+        let mut binds = bind_store::BindStore::new();
+        binds.set_session_named(3, "local:gone", "").unwrap();
+        assert_eq!(display_fields(&bound_slot_display(3, &binds, &none, &[])).1, "idle");
+    }
 
     #[test]
     fn describe_key_and_encoder() {

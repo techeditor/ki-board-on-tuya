@@ -424,6 +424,10 @@ AK 在握手、本地调节或应用 Companion 命令后回报实际值：
 - 键盘每次开始一轮云端语音（K5 按住）前调用 `tuya_ai_agent_set_event_param`，在本轮 event start 的
   `sessionAttributes` 里带 `"custom.param": {"lang":"zh","lang_name":"Simplified Chinese"}`（English 为
   `{"lang":"en","lang_name":"English"}`）。这是 TuyaOpen 公开接口，固件不改 SDK。
+- 同一个对象还带当前语音模式 `"mode":"asr"` 或 `"mode":"chat"`（与键盘 Settings > Voice mode 一致），例如
+  `{"lang":"zh","lang_name":"Simplified Chinese","mode":"asr"}`。ASR 模式下固件丢弃智能体的回复文本并静音
+  TTS，提示词可据此在 `mode` 为 `asr` 时不生成回复，省下云端模型调用和延迟；`chat` 模式正常对话。同样要在
+  控制台提示词里读取并实板验证。
 - 云端 agent 是否按它回复，取决于涂鸦控制台上该 agent 的提示词是否读取这个参数（例如提示词里写明
   “用 custom.param 里 lang 指定的语言回复”），需要在控制台配置并实板验证。ASR 识别语言由控制台 agent
   角色的语言决定，设备侧不能切换。

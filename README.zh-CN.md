@@ -88,6 +88,10 @@ cd src-tauri && cargo check   # Rust 构建检查
 欢迎提交 issue 和 PR，见 [CONTRIBUTING.zh-CN.md](CONTRIBUTING.zh-CN.md)（[English](CONTRIBUTING.md)）。
 安全问题按 [SECURITY.md](SECURITY.md) 的说明报告，不要在公开 issue 里提。
 
+## 贡献者
+
+- Ter Jing Ng (https://github.com/terjing)：macOS Companion 迁移计划、macOS 构建与启动（M0），以及校验 Kiro Crew 网关的 macOS `crew_identity` 实现。
+
 ## 许可
 
 软件（固件和 Companion）采用 [Apache License 2.0](LICENSE)。`hardware/` 中的硬件设计文件

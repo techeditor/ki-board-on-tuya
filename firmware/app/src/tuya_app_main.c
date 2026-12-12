@@ -2096,8 +2096,11 @@ static void on_wifi_status(ak_wifi_state_t state, const char *ssid)
 
 /* K5 push-to-talk routing. The route is decided on DOWN and held until UP:
  * - system: emit voice.start immediately, then voice.stop on UP;
- * - cloud: wait for LONG, inject FP-3 HOLD long-press, then release on UP.
- * A short cloud press intentionally starts no ASR session, matching FP-3. */
+ * - cloud: inject the HOLD capture on DOWN (no long-press wait, so the first
+ *   words are kept), then stop it on UP.
+ * A release shorter than AK_PTT_TAP_MS cancels the capture (an accidental tap
+ * starts no ASR turn); in standby ASR a release under AK_DICT_CLICK_MS is a
+ * click, which also cancels it. */
 static void on_ptt_event(ak_input_event_t event, uint32_t held_ms)
 {
     (void)held_ms; /* read only when the optional single-click feature is compiled in */
@@ -2145,15 +2148,21 @@ static void on_ptt_event(ak_input_event_t event, uint32_t held_ms)
             ak_asr_play_availability_prompt(false);
             return;
         }
-        if (s_ptt_cloud_route && s_voice_mode == AK_VOICE_MODE_CHAT && ak_asr_audio_busy()) {
-            ak_asr_interrupt(); /* talking over the reply stops it */
+        if (s_ptt_cloud_route && s_voice_mode == AK_VOICE_MODE_CHAT && (ak_asr_audio_busy() || ak_asr_reply_active())) {
+            /* Talking over the reply stops it: while it plays, and also while
+             * it is still being written and not yet spoken, so its audio does
+             * not start under the user's voice. */
+            ak_asr_interrupt();
         }
         if (s_ptt_cloud_route) {
 #if AK_ENABLE_DISPLAY
-            /* Show feedback from the physical press immediately. Capture starts
-             * on LONG below, matching the official HOLD state machine. */
             ak_voice_ui_set_state(AK_VOICE_UI_LISTENING);
 #endif
+            /* Capture starts at once, so the first words are not lost to the
+             * 800 ms long-press wait. A release that turns out to be a click
+             * or an accidental tap cancels it again (UP below). */
+            ak_asr_start();
+            s_ptt_cloud_started = true;
         } else {
             send_voice("start");
 #if AK_ENABLE_DISPLAY
@@ -2182,14 +2191,18 @@ static void on_ptt_event(ak_input_event_t event, uint32_t held_ms)
             return;
         }
         if (s_ptt_cloud_route) {
-            if (s_ptt_cloud_started) {
-                ak_asr_stop();
+            bool tap = s_ptt_cloud_started && ak_voice_ptt_is_tap(held_ms);
+            if (tap) {
+                ak_asr_cancel(); /* too short to be speech: no ASR turn, as before */
+            }
+            if (s_ptt_cloud_started && !tap) {
+                ak_asr_stop(held_ms);
 #if AK_ENABLE_DISPLAY
                 ak_voice_ui_set_state(AK_VOICE_UI_RECOGNIZING);
 #endif
             } else {
 #if AK_ENABLE_DISPLAY
-                /* A short cloud press never opened a HOLD session. */
+                /* A tap was cancelled above: no ASR turn. */
                 ak_voice_ui_set_state(AK_VOICE_UI_IDLE);
                 s_asr_for_menu = false;
                 ak_ui_voice_end(&s_ui, AK_UI_VOICE_NONE, s_voice_mode == AK_VOICE_MODE_CHAT,
@@ -2515,6 +2528,22 @@ static void ak_chat_history_add(ak_session_ui_t *session, const char *text, bool
                    "%s", text);
     session->history_from_agent[session->history_count] = from_agent;
     session->history_count++;
+}
+
+/* A slot's chat changed or was unbound: forget the old chat's agent, state
+ * and history, so the next `display` shows only the new chat. */
+static void ak_session_reset(uint8_t slot)
+{
+    if (slot >= LCD_SESSION_ROWS) {
+        return;
+    }
+    ak_session_ui_t *session = &s_sessions[slot];
+    (void)snprintf(session->agent, sizeof(session->agent), "%s", "-");
+    session->state[0]     = '\0';
+    session->history_count = 0U;
+    if (s_sent_session == slot) {
+        s_sent_session = 0xFFU;
+    }
 }
 
 /* A sent text is the user's message in the chat history; a failed send takes it
@@ -6780,7 +6809,14 @@ static void on_rx_frame(const char *line, ak_rx_source_t source)
                 changed = true;
             }
             if (ak_json_get_str_clip(payload, name_fields[i], name, sizeof(name)) == AK_JSON_OK) {
-                ak_lcd_text(name, s_session_names[i], sizeof(s_session_names[i]));
+                char fitted[LCD_SESSION_NAME_BYTES];
+                ak_lcd_text(name, fitted, sizeof(fitted));
+                /* Another chat (or none) now owns this slot: drop the old chat's
+                 * text. The Companion sends the new chat's `display` next. */
+                if (strcmp(fitted, s_session_names[i]) != 0) {
+                    ak_session_reset(i);
+                }
+                memcpy(s_session_names[i], fitted, sizeof(fitted));
                 changed = true;
             }
         }
@@ -7047,6 +7083,11 @@ static void on_rx_frame(const char *line, ak_rx_source_t source)
         PR_NOTICE("display: chat=%c agent=%s state=%s", (char)('A' + session_index), agent, state);
 #if AK_ENABLE_DISPLAY
         ak_session_ui_t *session = &s_sessions[session_index];
+        /* Unbound: the slot has no chat, so clear its text instead of keeping
+         * the last chat's history on screen. */
+        if (strcmp(state, "unbound") == 0) {
+            ak_session_reset(session_index);
+        }
         /* A slot state change (working -> waiting_for_user, an error, ...) is
          * something to show: wake Auto LED power. Text-only updates are not. */
         if (strcmp(session->state, state) != 0) {
@@ -7714,6 +7755,15 @@ static void user_main(void)
             ak_recovery_combo_fired(now);
         }
         ak_chat_poll();
+        if (ak_asr_poll()) {
+#if AK_ENABLE_DISPLAY
+            /* The microphone was rebuilt after a silent turn: end the wait for a
+             * result that cannot come (the existing timeout path shows the notice). */
+            if (s_voice_ui_state == AK_VOICE_UI_RECOGNIZING) {
+                s_voice_ui_state_since_ms = tal_system_get_millisecond() - ASR_RECOGNIZE_TIMEOUT_MS;
+            }
+#endif
+        }
 
         /* Pairing window: cloud_ready shortens it, then it expires on time. */
         if (s_prov_cloud_ready_pending) {
